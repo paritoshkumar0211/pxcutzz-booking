@@ -791,6 +791,18 @@ function normalizePhone(p) {
   const digits = String(p || '').replace(/\D/g, '');
   return digits.length > 10 ? digits.slice(-10) : digits;
 }
+// A phone number Twilio can actually text: North American, 10 digits
+// (optionally with a leading 1), returned as E.164 (+1...). Returns
+// null for anything else — a mistyped/short number, an empty phone
+// (blocked slots have none), or a non-North-American number. Used by
+// the 3-hour reminder loop so one bad number can't fail every
+// 15-minute run until the appointment passes.
+function normalizeSmsPhone(p) {
+  const digits = String(p || '').replace(/\D/g, '');
+  if (digits.length === 10) return '+1' + digits;
+  if (digits.length === 11 && digits[0] === '1') return '+' + digits;
+  return null;
+}
 // Haircuts a member has used: haircuts already done before they were
 // added to the list (old clients — walk-ins, not in the booking
 // system), plus confirmed, non-blocked bookings inside the membership
@@ -1509,8 +1521,15 @@ app.post('/api/reminders/send-due', requireAdmin, async (req, res) => {
   let sent3h = 0, failed3h = 0, skipped3h = 0;
   for (const b of due3h) {
     if (!smsClient) { skipped3h++; continue; }
+    // Blocked slots have no client, and a mistyped/short phone number
+    // can never receive a text — skip both instead of failing every
+    // 15-minute run until the appointment passes. Bad numbers are
+    // caught by the morning booking audit, not by this endpoint.
+    if (b.blocked) { skipped3h++; continue; }
+    const smsTo = normalizeSmsPhone(b.phone);
+    if (!smsTo) { console.error('3h reminder skipped: unusable phone for booking', b.id, JSON.stringify(b.phone)); skipped3h++; continue; }
     const body = `PXCUTZZ reminder: your ${b.serviceName} appointment is today (${formatDate(b.date)}) at ${minutesToTime(b.startMinutes)}. See you soon! To change or cancel call 6725882101.`;
-    const ok = await sendSms(b.phone, body);
+    const ok = await sendSms(smsTo, body);
     if (ok) { await store.markReminder3hSent(b.id); sent3h++; }
     else failed3h++;
   }

@@ -982,6 +982,18 @@ function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+// Branded HTML shell for CLIENT emails (Ajay-style, since 2026-12-03):
+// dark header with the gold logo, gold kicker, white heading, then a
+// details table. rows = [[label, value], ...] with values already
+// escaped by the caller. The plain-text body stays as the fallback for
+// clients that don't render HTML. Client emails show the start time
+// only — never the end time.
+function clientEmailHtml({ kicker, heading, firstName, rows, membershipLine, closing }) {
+  const rowHtml = rows.map(([label, value]) => `<tr><td style="padding:14px 20px;color:#6b5d3f;border-bottom:1px solid #e8ddc2;">${label}</td><td style="padding:14px 20px;text-align:right;font-weight:bold;border-bottom:1px solid #e8ddc2;">${value}</td></tr>`).join('');
+  const memberHtml = membershipLine ? `<p style="padding:0 20px;color:#1d1710;font-size:15px;">${escapeHtml(membershipLine.trim())}</p>` : '';
+  return `<!DOCTYPE html><html><body style="margin:0;font-family:Arial,sans-serif;background:#f5efe4;color:#1d1710;"><div style="max-width:520px;margin:0 auto;"><div style="background:#14100c;text-align:center;padding:28px 20px 22px;"><img src="https://pxcutzz.com/photos/logo.png" alt="PXCUTZZ" style="width:84px;height:auto;display:block;margin:0 auto 10px;"><div style="color:#e8c86a;letter-spacing:4px;font-size:12px;">${kicker}</div><div style="color:#ffffff;font-size:22px;font-weight:bold;margin-top:10px;">${heading}</div></div><p style="padding:16px 20px 0;font-size:15px;">Hi ${escapeHtml(firstName)},</p><table style="width:100%;background:#fffaf0;border-collapse:collapse;font-size:15px;">${rowHtml}</table>${memberHtml}<p style="padding:0 20px;color:#1d1710;font-size:15px;">${closing}</p><p style="padding:0 20px 20px;color:#6b5d3f;font-size:13px;">Thanks for booking with PXCUTZZ!</p></div></body></html>`;
+}
+
 // Owner alert email, Ajay-style branded HTML since 2026-12-03 (owner's
 // request): dark header with the gold logo, "You have a new booking",
 // and a Service/Date/Time/Customer/Phone/Email table — phone as a
@@ -1003,6 +1015,19 @@ async function sendBookingEmails(booking, service, membershipJoined) {
     to: booking.email,
     subject: `Your ${SALON_NAME} appointment is booked — ${formatDate(booking.date)}`,
     text: `Hi ${firstNameOf(booking.name)},\n\nYour appointment at ${SALON_NAME} is booked:\n\nService: ${service.name} (${service.priceLabel})\nWhen: ${clientWhen}\nSalon: ${SALON_ADDRESS} — ${SALON_PHONE}${membershipLine}\n\nIf you need to change or cancel, please call ${SALON_PHONE}.\n\nThanks for booking with ${SALON_NAME}!`,
+    html: clientEmailHtml({
+      kicker: 'APPOINTMENT CONFIRMED',
+      heading: 'Your appointment is booked',
+      firstName: firstNameOf(booking.name),
+      rows: [
+        ['Service', `${escapeHtml(service.name)} (${escapeHtml(service.priceLabel)})`],
+        ['Date', escapeHtml(formatDate(booking.date))],
+        ['Time', escapeHtml(booking.time)],
+        ['Salon', `${escapeHtml(SALON_ADDRESS)} — ${escapeHtml(SALON_PHONE)}`],
+      ],
+      membershipLine,
+      closing: `If you need to change or cancel, please call <a href="tel:+16725882101" style="color:#1d1710;">${escapeHtml(SALON_PHONE)}</a>.`,
+    }),
   };
   const salonMail = {
     from: RESEND_API_KEY ? RESEND_FROM_BOOKINGS : `"${SALON_NAME} bookings" <${process.env.GMAIL_USER}>`,
@@ -1039,6 +1064,19 @@ async function sendReminderEmail(booking, service) {
     to: booking.email,
     subject: `Reminder: your ${SALON_NAME} appointment is tomorrow — ${formatDate(booking.date)}`,
     text: `Hi ${firstNameOf(booking.name)},\n\nThis is a reminder that your appointment at ${SALON_NAME} is tomorrow:\n\nService: ${service.name}${service.priceLabel ? ` (${service.priceLabel})` : ''}\nWhen: ${clientWhen}\nSalon: ${SALON_ADDRESS} — ${SALON_PHONE}${membershipLine}\n\nSee you soon! If you need to change or cancel, please call ${SALON_PHONE}.\n\nThanks for booking with ${SALON_NAME}!`,
+    html: clientEmailHtml({
+      kicker: 'APPOINTMENT REMINDER',
+      heading: 'Your appointment is tomorrow',
+      firstName: firstNameOf(booking.name),
+      rows: [
+        ['Service', `${escapeHtml(service.name)}${service.priceLabel ? ` (${escapeHtml(service.priceLabel)})` : ''}`],
+        ['Date', escapeHtml(formatDate(booking.date))],
+        ['Time', escapeHtml(minutesToTime(booking.startMinutes))],
+        ['Salon', `${escapeHtml(SALON_ADDRESS)} — ${escapeHtml(SALON_PHONE)}`],
+      ],
+      membershipLine,
+      closing: `See you soon! If you need to change or cancel, please call <a href="tel:+16725882101" style="color:#1d1710;">${escapeHtml(SALON_PHONE)}</a>.`,
+    }),
   };
   try {
     if (RESEND_API_KEY) await sendViaResend(mail);
@@ -1066,6 +1104,19 @@ async function sendRescheduleEmail(booking, service, oldDate, oldStartMinutes) {
     to: booking.email,
     subject: `Your ${SALON_NAME} appointment has been rescheduled — ${formatDate(booking.date)}`,
     text: `Hi ${firstNameOf(booking.name)},\n\nYour appointment at ${SALON_NAME} has been rescheduled:\n\nService: ${service.name}${service.priceLabel ? ` (${service.priceLabel})` : ''}\nWas: ${oldWhen}\nNow: ${newWhen}\nSalon: ${SALON_ADDRESS} — ${SALON_PHONE}${membershipLine}\n\nSee you soon! If you need to change or cancel, please call ${SALON_PHONE}.\n\nThanks for booking with ${SALON_NAME}!`,
+    html: clientEmailHtml({
+      kicker: 'APPOINTMENT RESCHEDULED',
+      heading: 'Your appointment has been rescheduled',
+      firstName: firstNameOf(booking.name),
+      rows: [
+        ['Service', `${escapeHtml(service.name)}${service.priceLabel ? ` (${escapeHtml(service.priceLabel)})` : ''}`],
+        ['Was', escapeHtml(oldWhen)],
+        ['Now', escapeHtml(newWhen)],
+        ['Salon', `${escapeHtml(SALON_ADDRESS)} — ${escapeHtml(SALON_PHONE)}`],
+      ],
+      membershipLine,
+      closing: `See you soon! If you need to change or cancel, please call <a href="tel:+16725882101" style="color:#1d1710;">${escapeHtml(SALON_PHONE)}</a>.`,
+    }),
   };
   try {
     if (RESEND_API_KEY) await sendViaResend(mail);
@@ -1088,6 +1139,19 @@ async function sendCancelEmail(booking, service) {
     to: booking.email,
     subject: `Your ${SALON_NAME} appointment has been cancelled — ${formatDate(booking.date)}`,
     text: `Hi ${firstNameOf(booking.name)},\n\nYour appointment at ${SALON_NAME} has been cancelled:\n\nService: ${service.name}${service.priceLabel ? ` (${service.priceLabel})` : ''}\nWhen: ${when}\nSalon: ${SALON_ADDRESS} — ${SALON_PHONE}${membershipLine}\n\nIf you'd like to book again, visit pxcutzz.com or call ${SALON_PHONE}.\n\nThanks for booking with ${SALON_NAME}!`,
+    html: clientEmailHtml({
+      kicker: 'APPOINTMENT CANCELLED',
+      heading: 'Your appointment has been cancelled',
+      firstName: firstNameOf(booking.name),
+      rows: [
+        ['Service', `${escapeHtml(service.name)}${service.priceLabel ? ` (${escapeHtml(service.priceLabel)})` : ''}`],
+        ['Date', escapeHtml(formatDate(booking.date))],
+        ['Time', escapeHtml(minutesToTime(booking.startMinutes))],
+        ['Salon', `${escapeHtml(SALON_ADDRESS)} — ${escapeHtml(SALON_PHONE)}`],
+      ],
+      membershipLine,
+      closing: `If you'd like to book again, visit <a href="https://pxcutzz.com" style="color:#1d1710;">pxcutzz.com</a> or call <a href="tel:+16725882101" style="color:#1d1710;">${escapeHtml(SALON_PHONE)}</a>.`,
+    }),
   };
   try {
     if (RESEND_API_KEY) await sendViaResend(mail);

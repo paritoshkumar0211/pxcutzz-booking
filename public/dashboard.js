@@ -141,6 +141,21 @@ async function loadAll() {
   }
 }
 
+// Auto-refresh: the dashboard updates itself every 30 seconds, so the
+// owner never has to refresh the page to see a new online booking.
+// Skipped while the Add or Edit booking form is open (a reload would
+// reset the service picker and its slot grid mid-edit), before unlock,
+// and while a refresh is already in flight.
+const AUTO_REFRESH_MS = 30000;
+let refreshInFlight = false;
+async function autoRefreshTick() {
+  if (refreshInFlight || !state.adminToken) return;
+  if (!$('addBookingForm').classList.contains('hidden')) return;
+  if (!$('editBookingForm').classList.contains('hidden')) return;
+  refreshInFlight = true;
+  try { await loadAll(); } finally { refreshInFlight = false; }
+}
+
 function fillServiceSelect() {
   [$('addService'), $('editService')].forEach((sel) => {
     sel.innerHTML = '';
@@ -265,6 +280,18 @@ function normalizePhone(p) {
   const digits = String(p || '').replace(/\D/g, '');
   return digits.length > 10 ? digits.slice(-10) : digits;
 }
+// One-tap calling in the dashboard: a valid 10-digit number becomes a
+// tel: link (one press starts the call on the owner's phone); anything
+// else (blocked rows, short/invalid numbers) stays plain text.
+function phoneLink(phone) {
+  const digits = normalizePhone(phone);
+  if (digits.length !== 10) return null;
+  const a = document.createElement('a');
+  a.className = 'phone-link';
+  a.href = `tel:+1${digits}`;
+  a.textContent = phone;
+  return a;
+}
 // Same-name, different-number warning. The owner has several clients
 // who share a name, and the system tells people apart ONLY by phone
 // number (last 10 digits) — the name is never used to match anyone.
@@ -357,6 +384,11 @@ function renderDayDetail() {
     : isBlocked
       ? `Blocked by the owner · ${activeCount} booking${activeCount === 1 ? '' : 's'}`
       : `${activeCount} booking${activeCount === 1 ? '' : 's'}`;
+  const upd = $('dayUpdated');
+  if (upd) {
+    const t = new Date().toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Vancouver' });
+    upd.textContent = `Updated ${t} · refreshes itself`;
+  }
 
   const blockBtn = $('blockDayBtn');
   if (isTuesday) {
@@ -457,7 +489,15 @@ function renderDayDetail() {
       note.textContent = b.notes;
       tds[2].appendChild(note);
     }
-    tds[3].textContent = b.blocked ? '—' : b.phone;
+    // PHONE: one tap starts the call (tel: link). Blocked rows have
+    // no client, and a short/invalid number stays plain text.
+    if (b.blocked) {
+      tds[3].textContent = '—';
+    } else {
+      const call = phoneLink(b.phone);
+      if (call) tds[3].appendChild(call);
+      else tds[3].textContent = b.phone;
+    }
     // ACTIONS: blocked rows can only be cancelled (which frees the
     // slot again). Cancelled rows show no actions at all; completed
     // rows lose the Complete button.
@@ -545,7 +585,10 @@ function renderMembers() {
     tag.textContent = status;
     tds[0].appendChild(document.createElement('br'));
     tds[0].appendChild(tag);
-    tds[1].textContent = m.phone;
+    // PHONE: one tap starts the call (tel: link).
+    const memberCall = phoneLink(m.phone);
+    if (memberCall) tds[1].appendChild(memberCall);
+    else tds[1].textContent = m.phone;
     tds[2].textContent = m.joinedDate;
     if (m.expiryDate) {
       const exp = document.createElement('div');
@@ -996,3 +1039,4 @@ $('addMemberName').addEventListener('input', warnMember);
 $('addMemberPhone').addEventListener('input', warnMember);
 
 loadAll();
+setInterval(autoRefreshTick, AUTO_REFRESH_MS);

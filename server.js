@@ -954,7 +954,7 @@ async function sendViaResend(mail) {
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: mail.from, to: mail.to, subject: mail.subject, text: mail.text }),
+    body: JSON.stringify({ from: mail.from, to: mail.to, subject: mail.subject, text: mail.text, ...(mail.html ? { html: mail.html } : {}) }),
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -978,6 +978,15 @@ async function membershipEmailLine(booking, justJoined) {
   } catch (_) { return ''; }
 }
 
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Owner alert email, Ajay-style branded HTML since 2026-12-03 (owner's
+// request): dark header with the gold logo, "You have a new booking",
+// and a Service/Date/Time/Customer/Phone/Email table — phone as a
+// tap-to-call link, email as a mailto link. The plain-text body stays
+// as the fallback.
 async function sendBookingEmails(booking, service, membershipJoined) {
   if (!emailIsConfigured()) return false;
   // booking is the public shape: time/endTime are already formatted
@@ -1000,6 +1009,7 @@ async function sendBookingEmails(booking, service, membershipJoined) {
     to: SALON_EMAIL,
     subject: `New booking: ${service.name} — ${formatDate(booking.date)} ${booking.time} (${booking.name})`,
     text: `New booking at ${SALON_NAME}:\n\nService: ${service.name} (${service.priceLabel}, ${service.duration} min)\nWhen: ${when}\nClient: ${booking.name}\nPhone: ${booking.phone}\nEmail: ${booking.email}\n\nThis booking is confirmed automatically — no action needed. You can view it in the owner dashboard at https://pxcutzz.com/dashboard.`,
+    html: `<!DOCTYPE html><html><body style="margin:0;font-family:Arial,sans-serif;background:#f5efe4;color:#1d1710;"><div style="max-width:520px;margin:0 auto;"><div style="background:#14100c;text-align:center;padding:28px 20px 22px;"><img src="https://pxcutzz.com/photos/logo.png" alt="PXCUTZZ" style="width:84px;height:auto;display:block;margin:0 auto 10px;"><div style="color:#e8c86a;letter-spacing:4px;font-size:12px;">NEW APPOINTMENT</div><div style="color:#ffffff;font-size:22px;font-weight:bold;margin-top:10px;">You have a new booking</div></div><table style="width:100%;background:#fffaf0;border-collapse:collapse;font-size:15px;"><tr><td style="padding:14px 20px;color:#6b5d3f;border-bottom:1px solid #e8ddc2;">Service</td><td style="padding:14px 20px;text-align:right;font-weight:bold;border-bottom:1px solid #e8ddc2;">${escapeHtml(service.name)} — ${escapeHtml(service.priceLabel)} (${service.duration} min)</td></tr><tr><td style="padding:14px 20px;color:#6b5d3f;border-bottom:1px solid #e8ddc2;">Date</td><td style="padding:14px 20px;text-align:right;font-weight:bold;border-bottom:1px solid #e8ddc2;">${escapeHtml(formatDate(booking.date))}</td></tr><tr><td style="padding:14px 20px;color:#6b5d3f;border-bottom:1px solid #e8ddc2;">Time</td><td style="padding:14px 20px;text-align:right;font-weight:bold;border-bottom:1px solid #e8ddc2;">${escapeHtml(booking.time)} – ${escapeHtml(booking.endTime)}</td></tr><tr><td style="padding:14px 20px;color:#6b5d3f;border-bottom:1px solid #e8ddc2;">Customer</td><td style="padding:14px 20px;text-align:right;font-weight:bold;border-bottom:1px solid #e8ddc2;">${escapeHtml(booking.name)}</td></tr><tr><td style="padding:14px 20px;color:#6b5d3f;border-bottom:1px solid #e8ddc2;">Phone</td><td style="padding:14px 20px;text-align:right;font-weight:bold;border-bottom:1px solid #e8ddc2;"><a href="tel:${escapeHtml((normalizeSmsPhone(booking.phone) || ''))}" style="color:#1d1710;text-decoration:none;">📞 ${escapeHtml(booking.phone)}</a></td></tr><tr><td style="padding:14px 20px;color:#6b5d3f;">Email</td><td style="padding:14px 20px;text-align:right;font-weight:bold;"><a href="mailto:${escapeHtml(booking.email)}" style="color:#1d1710;">${escapeHtml(booking.email)}</a></td></tr></table><p style="padding:4px 20px 20px;color:#6b5d3f;font-size:13px;">This booking is confirmed automatically — no action needed. View it in the owner dashboard at <a href="https://pxcutzz.com/dashboard">pxcutzz.com/dashboard</a>.</p></div></body></html>`,
   };
   try {
     if (RESEND_API_KEY) {
@@ -1136,11 +1146,12 @@ function sendMembershipWelcomeSms(name, phone, joinedDate) {
 // the client didn't book it themselves, so they get a text telling
 // them about the appointment (online self-bookings still get email
 // only — the confirmation text stays off there, per the owner's
-// 2026-11-16 decision). Returns true when the text went out.
+// 2026-11-16 decision). Ajay-style format since 2026-12-03 (owner's
+// request): date/time/service on their own lines, salon address, call
+// number, "do not reply" line. Returns true when the text went out.
 async function sendDashboardBookingSms(booking, service) {
   if (!booking.phone) return false;
-  const when = `${formatDate(booking.date)} at ${minutesToTime(booking.startMinutes)} (${TZ})`;
-  const body = `PXCUTZZ: Hi ${firstNameOf(booking.name)}, your appointment is confirmed — ${service.name} on ${when}. See you soon! To change or cancel call 6725882101.`;
+  const body = `Hi ${firstNameOf(booking.name)}, your booking at ${SALON_NAME} is confirmed:\n📅 Date: ${formatDate(booking.date)}\n⏰ Time: ${minutesToTime(booking.startMinutes)}\nService: ${service.name}\n9385 120 St, Unit 102, Surrey, BC. Need to change or cancel? Call (672) 588-2101. Please do not reply to this text.`;
   return sendSms(booking.phone, body);
 }
 
@@ -1528,7 +1539,7 @@ app.post('/api/reminders/send-due', requireAdmin, async (req, res) => {
     if (b.blocked) { skipped3h++; continue; }
     const smsTo = normalizeSmsPhone(b.phone);
     if (!smsTo) { console.error('3h reminder skipped: unusable phone for booking', b.id, JSON.stringify(b.phone)); skipped3h++; continue; }
-    const body = `PXCUTZZ reminder: your ${b.serviceName} appointment is today (${formatDate(b.date)}) at ${minutesToTime(b.startMinutes)}. See you soon! To change or cancel call 6725882101.`;
+    const body = `Hi ${firstNameOf(b.name)}, your appointment at ${SALON_NAME} is today:\n📅 Date: ${formatDate(b.date)}\n⏰ Time: ${minutesToTime(b.startMinutes)}\nService: ${b.serviceName}\nSee you soon! To change or cancel call (672) 588-2101. Please do not reply to this text.`;
     const ok = await sendSms(smsTo, body);
     if (ok) { await store.markReminder3hSent(b.id); sent3h++; }
     else failed3h++;

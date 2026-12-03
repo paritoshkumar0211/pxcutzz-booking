@@ -108,6 +108,8 @@ footer a { color:#e8ddc2; }
 .dash-table { margin-top:16px; }
 .sms-link { display:inline-block; border:1px solid #cfc0a0; border-radius:8px; padding:4px 10px; font-size:13px; text-decoration:none; color:var(--accent); white-space:nowrap; }
 .sms-link:hover { border-color:var(--accent); }
+/* Phone numbers in the dashboard are one-tap call links. */
+.phone-link { color:var(--accent); text-decoration:underline; white-space:nowrap; }
 /* Day-row actions (Edit / Complete / Cancel) and row states. */
 .dash-actions { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
 .row-action { display:inline-block; border:1px solid #cfc0a0; background:var(--surface); border-radius:8px; padding:4px 10px; font-size:13px; cursor:pointer; color:var(--ink); white-space:nowrap; }

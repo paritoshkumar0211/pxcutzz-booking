@@ -1431,12 +1431,13 @@ app.post('/api/bookings', async (req, res) => {
   // is the confirmation, and the 3-hour reminder SMS still goes out
   // via /api/reminders/send-due. Dashboard bookings are the exception:
   // the owner books for the client, so the client gets a text (above).
-  // If this booking finished the member's membership (their 3rd
-  // haircut, counting only haircuts whose day has arrived — a future
-  // booking does not finish it yet), invite them to join the next
-  // one — fire-and-forget, so it never blocks or fails the booking
-  // response.
-  sendRenewalRemindersIfDue().catch((e) => console.error('Renewal reminder failed:', e.message));
+  // No renewal text here: renewal texts go ONCE, from the daily 9 AM
+  // member-reminders run only (see sendRenewalRemindersIfDue). They
+  // used to fire from every booking creation too, so a member whose
+  // month had run out could get one at any hour — e.g. 2:04 AM when
+  // another client's booking was created. The daily run still covers
+  // every finished member, including a 3rd haircut finishing the
+  // membership — the renewal text just arrives the next morning.
   res.status(201).json({
     booking: saved,
     emailSent,
@@ -1828,6 +1829,13 @@ app.post('/api/members/:id/joined-date', requireAdmin, async (req, res) => {
 // previous cycle fall outside the new join-date window, so they no
 // longer count. (createdAt is left alone so a haircut the member
 // booked for later in the new cycle still counts when its day comes.)
+// Reactivate a member for a new cycle: new month starts today, count
+// restarts at 0, renewal flag resets. The member gets exactly ONE
+// text for the new membership — the welcome/start text (same as a
+// fresh Add). The old createdAt is deliberately kept, so a haircut
+// already booked for the new cycle still counts when its day comes
+// (deleting + re-adding would lose it — same trap as a booking made
+// before the member record).
 app.post('/api/members/:id/reactivate', requireAdmin, async (req, res) => {
   const today = todayInSalonTz();
   const member = await store.updateMember(req.params.id, {
@@ -1835,6 +1843,8 @@ app.post('/api/members/:id/reactivate', requireAdmin, async (req, res) => {
     renewalReminderSent: false, priorHaircuts: 0,
   });
   if (!member) return res.status(404).json({ error: 'Member not found.' });
+  // One start text for the new membership (fire-and-forget).
+  sendMembershipWelcomeSms(member.name, member.phone, member.joinedDate);
   res.json(member);
 });
 
@@ -1853,9 +1863,11 @@ app.post('/api/members/:id/created-at', requireAdmin, async (req, res) => {
 // Renewal reminder: when a membership finishes (3 haircuts used, or
 // the month ran out), the member gets ONE text inviting them to join
 // the next membership. renewalReminderSent makes sure it never
-// repeats. Called from the daily send-due job (covers month expiry)
-// and from the booking endpoint (covers the 3rd haircut finishing a
-// membership right away).
+// repeats. Called ONLY from the daily send-due job (9 AM run) —
+// deliberately not from booking creation, so a renewal text can never
+// arrive at an odd hour (it once went out at 2:04 AM when another
+// client's booking was created). A 3rd haircut finishing the
+// membership gets its renewal text the next morning instead.
 async function sendRenewalRemindersIfDue() {
   const today = todayInSalonTz();
   const members = await store.listMembers();
@@ -1887,18 +1899,21 @@ function nextReminderOnGrid(joinedDate, today) {
   return next;
 }
 
-// The member's latest upcoming haircut booking inside the membership
-// month (confirmed, not blocked, date from today to expiry) — or null
-// when they have none booked in advance. A member with a haircut
-// already coming needs no "book your appointment" nudge until after
-// that haircut, so their next reminder is the day after this date.
+// The member's latest upcoming haircut booking (confirmed, not
+// blocked, date from today) — or null when they have none booked in
+// advance. A member with a haircut already coming needs no "book your
+// appointment" nudge until after that haircut, so their next reminder
+// is the day after this date. Deliberately NOT capped at the
+// membership expiry: a booking just after the month ends still means
+// the member is already booked, and the one renewal text (not a
+// "book your next" nudge) is the right message for the expiry.
 function latestUpcomingHaircut(member, bookings, today) {
   const memberPhone = normalizePhone(member.phone);
   const upcomingDates = bookings
     .filter((b) => normalizePhone(b.phone) === memberPhone
       && HAIRCUT_SERVICE_IDS.includes(b.serviceId)
       && b.status !== 'cancelled' && !b.blocked
-      && b.date >= today && b.date <= memberExpiryDate(member))
+      && b.date >= today)
     .map((b) => b.date);
   return upcomingDates.length ? upcomingDates.sort().pop() : null;
 }

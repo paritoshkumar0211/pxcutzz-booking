@@ -856,14 +856,17 @@ function parseBlockDuration(value) {
 }
 
 // Slots available for a service on a date, 9 AM–9 PM. Start times
-// are PACKED: they step by the service's own duration from each
-// boundary (opening, lunch end, and every existing booking's end),
-// so appointments sit back-to-back and no unusable gap is stranded
-// between them. With the old fixed 15-min grid a client could book
-// 12:15 after an 11:45 finish, leaving a 30-min gap that the
-// 45-min Haircut & Beard (most bookings) can never fill. Packing
-// offers 11:45, 12:30, 1:15 instead. A slot is offered only if the
-// whole service finishes by 9 PM, and never when it is in the past
+// are PACKED separately inside each free gap: one chain steps by
+// the service's own duration from that gap's start (opening, lunch
+// end, or the previous booking's end), plus the one exact fit that
+// ends at the gap's end. Do NOT union chains from every boundary
+// across the whole half-day — that was the Dec 11 bug: after an
+// 11:00 Haircut & Beard ending 11:45, the opening chain added
+// 12:00/12:30/1:00 to the 11:45 chain, recreating 15-minute
+// choices and letting a beard client strand 11:45–12:00. Correct
+// packing offers that beard 11:45, 12:15, 12:45, 1:15 (and the
+// exact 1:30 fit before lunch), never 12:00. A slot is offered
+// only if the whole service finishes by 9 PM, and never in the past
 // (past dates offer nothing; for today only slots starting after the
 // current time, salon timezone). When the owner edits a booking,
 // the slot grid must treat that booking's own time as free —
@@ -877,30 +880,35 @@ async function availableSlots(service, dateStr, excludeId) {
   const active = taken.filter((b) => !excludeId || String(b.id) !== String(excludeId));
 
   const candidates = new Set();
-  const boundaries = new Set([OPEN_MINUTES, LUNCH_END_MINUTES]);
-  for (const b of active) boundaries.add(b.endMinutes);
-  for (const B of boundaries) {
-    // A morning boundary only packs the morning, an afternoon one
-    // only the afternoon — otherwise the 9 AM grid would also step
-    // into the afternoon and offer a second, offset set of times.
-    const limit = B < LUNCH_END_MINUTES ? LUNCH_START_MINUTES : CLOSE_MINUTES;
-    for (let s = B; s + D <= limit; s += D) candidates.add(s);
-  }
-  // Snug fits ending exactly at lunch or closing, so the last slot
-  // of the morning / day is not lost to the stepping.
-  for (const E of [LUNCH_START_MINUTES, CLOSE_MINUTES]) {
-    const s = E - D;
-    if (s >= OPEN_MINUTES) candidates.add(s);
-  }
-  // Snug fits ending exactly when an existing booking starts, so a
-  // service can be placed right before the next appointment even
-  // when that start is not on a forward chain from a boundary
-  // (e.g. a 45-min service at 6:00 PM before a 6:45 PM booking).
-  // Without this, forward packing from the previous booking's end
-  // can step past the only start that fits snugly in the gap.
-  for (const b of active) {
-    const s = b.startMinutes - D;
-    if (s >= OPEN_MINUTES) candidates.add(s);
+  const sorted = [...active].sort((a, b) =>
+    a.startMinutes - b.startMinutes || a.endMinutes - b.endMinutes);
+  // Build the actual free gaps in each half-day, then pack each gap
+  // once. This is the important part: a chain that started at 9 AM
+  // must stop at the next booking, not continue on the other side
+  // of it alongside the chain starting when that booking ends.
+  for (const [segmentStart, segmentEnd] of [
+    [OPEN_MINUTES, LUNCH_START_MINUTES],
+    [LUNCH_END_MINUTES, CLOSE_MINUTES],
+  ]) {
+    const gaps = [];
+    let cursor = segmentStart;
+    for (const b of sorted) {
+      const bookingStart = Math.max(b.startMinutes, segmentStart);
+      const bookingEnd = Math.min(b.endMinutes, segmentEnd);
+      if (bookingEnd <= segmentStart || bookingStart >= segmentEnd || bookingEnd <= bookingStart) continue;
+      if (bookingStart > cursor) gaps.push([cursor, bookingStart]);
+      cursor = Math.max(cursor, bookingEnd);
+    }
+    if (cursor < segmentEnd) gaps.push([cursor, segmentEnd]);
+
+    for (const [gapStart, gapEnd] of gaps) {
+      for (let s = gapStart; s + D <= gapEnd; s += D) candidates.add(s);
+      // One exact fit ending at lunch, closing, or the next booking,
+      // so that last usable start is not lost (for example 6:00 PM
+      // for a 45-min service before a 6:45 PM booking).
+      const snug = gapEnd - D;
+      if (snug >= gapStart) candidates.add(snug);
+    }
   }
   // When editing, the booking's own current start stays pickable
   // even if it was booked before packing.

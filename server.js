@@ -856,27 +856,40 @@ function parseBlockDuration(value) {
 }
 
 // Slots available for a service on a date, 9 AM–9 PM. Start times
-// are PACKED separately inside each free gap: one chain steps by
-// the service's own duration from that gap's start (opening, lunch
-// end, or the previous booking's end), plus the one exact fit that
-// ends at the gap's end. Do NOT union chains from every boundary
-// across the whole half-day — that was the Dec 11 bug: after an
-// 11:00 Haircut & Beard ending 11:45, the opening chain added
-// 12:00/12:30/1:00 to the 11:45 chain, recreating 15-minute
-// choices and letting a beard client strand 11:45–12:00. Correct
-// packing offers that beard 11:45, 12:15, 12:45, 1:15 (and the
-// exact 1:30 fit before lunch), never 12:00. A slot is offered
-// only if the whole service finishes by 9 PM, and never in the past
+// are PACKED separately inside each free gap. Do NOT union chains
+// from every boundary across the whole half-day — that was the
+// Dec 11 bug: after an 11:00 Haircut & Beard ending 11:45, the
+// opening chain added 12:00/12:30/1:00 to the 11:45 chain,
+// recreating 15-minute choices and letting a beard client strand
+// 11:45–12:00.
+//
+// Public website, owner's Dec 11 decision: because most bookings
+// are the 45-min Haircut & Beard, nearly every service starts on
+// one 45-minute chain from the free gap's start, whatever its own
+// duration. After that 11:00 booking, beard/Skin Fade/lineup get
+// 11:45, 12:30, 1:15 — not 12:15 — so if a beard takes 12:30, a
+// whole 45-min Haircut & Beard still fits at 11:45. Short strict
+// services get no extra exact-last-fit start; 45-min and longer
+// services keep it (for example Haircut & Beard at 8:15 PM).
+// D Tan and Scrub are the owner's explicit exception: he books and
+// adjusts those himself, so they keep their old 15-minute grid.
+// The authenticated dashboard also keeps the old own-duration grid
+// plus exact fit, so the owner can still give a phone client a
+// special time. A slot is offered only if the whole service
+// finishes by 9 PM, and never in the past
 // (past dates offer nothing; for today only slots starting after the
 // current time, salon timezone). When the owner edits a booking,
 // the slot grid must treat that booking's own time as free —
 // otherwise the owner can never re-pick the booking's current slot
 // (or move to a time that only clashes with the booking itself),
 // especially after changing the service.
-async function availableSlots(service, dateStr, excludeId) {
+async function availableSlots(service, dateStr, excludeId, ownerGrid = false) {
   if (weekdayOf(dateStr) === CLOSED_WEEKDAY) return [];
   const taken = await store.listOnDate(dateStr);
   const D = service.duration;
+  const strictPublicGrid = !ownerGrid && !['d-tan', 'scrub', 'blocked'].includes(service.id);
+  const step = strictPublicGrid ? 45 : D;
+  const allowSnug = !strictPublicGrid || D >= 45;
   const active = taken.filter((b) => !excludeId || String(b.id) !== String(excludeId));
 
   const candidates = new Set();
@@ -902,12 +915,14 @@ async function availableSlots(service, dateStr, excludeId) {
     if (cursor < segmentEnd) gaps.push([cursor, segmentEnd]);
 
     for (const [gapStart, gapEnd] of gaps) {
-      for (let s = gapStart; s + D <= gapEnd; s += D) candidates.add(s);
-      // One exact fit ending at lunch, closing, or the next booking,
-      // so that last usable start is not lost (for example 6:00 PM
-      // for a 45-min service before a 6:45 PM booking).
-      const snug = gapEnd - D;
-      if (snug >= gapStart) candidates.add(snug);
+      for (let s = gapStart; s + D <= gapEnd; s += step) candidates.add(s);
+      // Where allowed, one exact fit ending at lunch, closing, or
+      // the next booking, so that last usable start is not lost
+      // (for example 6:00 PM for a 45-min service before 6:45 PM).
+      if (allowSnug) {
+        const snug = gapEnd - D;
+        if (snug >= gapStart) candidates.add(snug);
+      }
     }
   }
   // When editing, the booking's own current start stays pickable
@@ -1304,7 +1319,13 @@ app.get('/api/slots', async (req, res) => {
     return res.json({ date, closed: true, message: 'The salon is closed on Tuesdays.', slots: [] });
   if (await store.isBlocked(date))
     return res.json({ date, closed: true, blocked: true, message: 'The salon is closed on this day.', slots: [] });
-  res.json({ date, closed: false, slots: await availableSlots(service, date, excludeId) });
+  // Only the authenticated dashboard may ask for the flexible owner
+  // grid. The flag alone is not enough, and the public form never
+  // sends it — including on the owner's own phone, where an admin
+  // token may also be saved.
+  const token = req.query.token || req.headers['x-admin-token'];
+  const ownerGrid = req.query.ownerGrid === '1' && (!ADMIN_TOKEN || token === ADMIN_TOKEN);
+  res.json({ date, closed: false, slots: await availableSlots(service, date, excludeId, ownerGrid) });
 });
 
 app.post('/api/bookings', async (req, res) => {

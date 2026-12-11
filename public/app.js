@@ -1,6 +1,6 @@
 /* PXCUTZZ booking frontend — vanilla JS, no build step. */
 const $ = (id) => document.getElementById(id);
-const state = { services: [], service: null, date: null, slot: null, adminToken: localStorage.getItem('pxcutzz_admin_token') || '' };
+const state = { services: [], service: null, addons: [], date: null, slot: null, adminToken: localStorage.getItem('pxcutzz_admin_token') || '' };
 const CLIENT_DETAILS_KEY = 'pxcutzz_client_details';
 
 function showError(msg) {
@@ -112,6 +112,48 @@ async function loadServices() {
   selectService(state.services[0]?.id);
 }
 
+// Optional D Tan / Scrub extras (owner's 2026-12-11 decision). They
+// sit on the day step, before "See times", so a client who jumps here
+// from a service card's "Book this" still sees them. One or both may
+// be ticked; an extra that is already the main service is hidden.
+// Prices and the total are shown, durations never are.
+const ADDON_SERVICE_IDS = ['d-tan', 'scrub'];
+function addonServices() {
+  return state.addons.map((id) => state.services.find((s) => s.id === id)).filter(Boolean);
+}
+function combinedName() {
+  return [state.service.name, ...addonServices().map((s) => s.name)].join(' + ');
+}
+function combinedPriceLabel() {
+  const total = state.service.price + addonServices().reduce((sum, s) => sum + s.price, 0);
+  return String(state.service.priceLabel || '').startsWith('from ') ? `from $${total}` : `$${total}`;
+}
+function renderAddons() {
+  const box = $('addonOptions');
+  if (!box || !state.service) return;
+  state.addons = ADDON_SERVICE_IDS.filter((id) => state.addons.includes(id) && id !== state.service.id);
+  box.innerHTML = '';
+  ADDON_SERVICE_IDS.filter((id) => id !== state.service.id).forEach((id) => {
+    const extra = state.services.find((s) => s.id === id);
+    if (!extra) return;
+    const label = document.createElement('label');
+    label.className = 'addon-check';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = id;
+    input.checked = state.addons.includes(id);
+    input.addEventListener('change', () => {
+      state.addons = ADDON_SERVICE_IDS.filter((x) =>
+        x !== state.service.id && (x === id ? input.checked : state.addons.includes(x)));
+      $('addonTotal').textContent = `${combinedName()} — Total ${combinedPriceLabel()}`;
+    });
+    label.appendChild(input);
+    label.appendChild(document.createTextNode(`Add ${extra.name} — +${extra.priceLabel}`));
+    box.appendChild(label);
+  });
+  $('addonTotal').textContent = `${combinedName()} — Total ${combinedPriceLabel()}`;
+}
+
 function selectService(id) {
   state.service = state.services.find((s) => s.id === id) || null;
   if (state.service) {
@@ -119,6 +161,7 @@ function selectService(id) {
     $('serviceHint').textContent = state.service.priceOnRequest
       ? 'Price on request — the salon will confirm the price with you.'
       : `${state.service.name}: ${state.service.priceLabel}.`;
+    renderAddons();
   }
 }
 
@@ -172,12 +215,13 @@ async function loadSlots() {
   const date = $('dateInput').value;
   if (!date) { showError('Please pick a day.'); return; }
   state.date = date;
-  $('slotSummary').textContent = `${state.service.name} · ${date}`;
+  $('slotSummary').textContent = `${combinedName()} · Total ${combinedPriceLabel()} · ${date}`;
   const list = $('slotList');
   list.innerHTML = '<p class="muted">Loading times…</p>';
   setStep(3);
   try {
-    const data = await api(`/api/slots?date=${encodeURIComponent(date)}&serviceId=${encodeURIComponent(state.service.id)}`);
+    const addonQs = state.addons.length ? `&addons=${encodeURIComponent(state.addons.join(','))}` : '';
+    const data = await api(`/api/slots?date=${encodeURIComponent(date)}&serviceId=${encodeURIComponent(state.service.id)}${addonQs}`);
     list.innerHTML = '';
     if (data.closed || data.slots.length === 0) {
       list.innerHTML = `<p>${data.message || 'No times available on that day. Please pick another day.'}</p>`;
@@ -187,7 +231,7 @@ async function loadSlots() {
       const b = document.createElement('button');
       b.className = 'slot';
       b.textContent = s.time;
-      b.onclick = () => { state.slot = s; $('detailsSummary').textContent = `${state.service.name} · ${date} · ${s.time}`; setStep(4); };
+      b.onclick = () => { state.slot = s; $('detailsSummary').textContent = `${combinedName()} · Total ${combinedPriceLabel()} · ${date} · ${s.time}`; setStep(4); };
       list.appendChild(b);
     });
   } catch (e) {
@@ -210,6 +254,7 @@ async function submitBooking(ev) {
       method: 'POST',
       body: JSON.stringify({
         serviceId: state.service.id,
+        addons: state.addons,
         date: state.date,
         time: state.slot.time,
         ...details,
@@ -219,7 +264,7 @@ async function submitBooking(ev) {
     rememberClientDetails(details);
     const b = res.booking;
     $('confirmationText').textContent =
-      `${b.name}, your ${b.serviceName} is booked for ${b.date} at ${b.time} – ${b.endTime} at PXCUTZZ, 9385 120 St, Unit 102, Surrey, BC.`;
+      `${b.name}, your ${b.serviceName}${b.priceLabel ? ` (${b.priceLabel})` : ''} is booked for ${b.date} at ${b.time} at PXCUTZZ, 9385 120 St, Unit 102, Surrey, BC.`;
     $('emailNote').textContent = res.emailNote || '';
     $('emailNote').classList.toggle('hidden', !res.emailNote);
     $('membershipNote').textContent = res.membershipJoined
@@ -241,7 +286,7 @@ $('toTimeBtn').onclick = loadSlots;
 $('backToDayBtn').onclick = () => setStep(2);
 $('backToTimeBtn').onclick = () => setStep(3);
 $('bookingForm').addEventListener('submit', submitBooking);
-$('bookAnotherBtn').onclick = () => { $('bookingForm').reset(); restoreClientDetails(); setStep(1); };
+$('bookAnotherBtn').onclick = () => { $('bookingForm').reset(); restoreClientDetails(); state.addons = []; renderAddons(); setStep(1); };
 $('dateInput').addEventListener('change', () => {
   const input = $('dateInput');
   // Tuesdays are closed: the native date picker cannot grey them

@@ -112,12 +112,13 @@ async function loadServices() {
   selectService(state.services[0]?.id);
 }
 
-// Optional D Tan / Scrub extras (owner's 2026-12-11 decision). They
-// sit on the day step, before "See times", so a client who jumps here
-// from a service card's "Book this" still sees them. One or both may
-// be ticked; an extra that is already the main service is hidden.
+// Optional D Tan / Scrub / Men's Facial Treatments extras (owner's
+// 2026-12-11 decisions). They sit on the day step, before "See
+// times", so a client who jumps here from a service card's "Book
+// this" still sees them. Any combination may be ticked; an extra
+// that is already the main service is hidden.
 // Prices and the total are shown, durations never are.
-const ADDON_SERVICE_IDS = ['d-tan', 'scrub'];
+const ADDON_SERVICE_IDS = ['d-tan', 'scrub', 'mens-facial'];
 function addonServices() {
   return state.addons.map((id) => state.services.find((s) => s.id === id)).filter(Boolean);
 }
@@ -125,8 +126,12 @@ function combinedName() {
   return [state.service.name, ...addonServices().map((s) => s.name)].join(' + ');
 }
 function combinedPriceLabel() {
-  const total = state.service.price + addonServices().reduce((sum, s) => sum + s.price, 0);
-  return String(state.service.priceLabel || '').startsWith('from ') ? `from $${total}` : `$${total}`;
+  const extras = addonServices();
+  const total = state.service.price + extras.reduce((sum, s) => sum + s.price, 0);
+  return [state.service, ...extras].some((s) => String(s.priceLabel || '').startsWith('from ')) ? `from $${total}` : `$${total}`;
+}
+function addonPriceLabel(extra) {
+  return String(extra.priceLabel || '').startsWith('from ') ? `from +$${extra.price}` : `+${extra.priceLabel}`;
 }
 function renderAddons() {
   const box = $('addonOptions');
@@ -148,7 +153,7 @@ function renderAddons() {
       $('addonTotal').textContent = `${combinedName()} — Total ${combinedPriceLabel()}`;
     });
     label.appendChild(input);
-    label.appendChild(document.createTextNode(`Add ${extra.name} — +${extra.priceLabel}`));
+    label.appendChild(document.createTextNode(`Add ${extra.name} — ${addonPriceLabel(extra)}`));
     box.appendChild(label);
   });
   $('addonTotal').textContent = `${combinedName()} — Total ${combinedPriceLabel()}`;

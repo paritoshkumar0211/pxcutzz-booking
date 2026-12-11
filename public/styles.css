@@ -121,6 +121,10 @@ footer a { color:#e8ddc2; }
 .members-section { margin-top:36px; }
 .member-join { display:flex; gap:8px; align-items:flex-start; margin:14px 0 2px; font-weight:600; }
 .member-join input { margin-top:3px; }
+.addon-options { display:grid; gap:8px; margin-bottom:10px; }
+.addon-check { display:flex; align-items:center; gap:9px; border:1px solid var(--line); background:#fff; border-radius:10px; padding:11px 12px; font-weight:700; cursor:pointer; }
+.addon-check input { width:auto; margin:0; }
+.addon-total { font-weight:800; color:var(--accent); margin:8px 0 14px; }
 .booking-note { font-size:12px; color:var(--muted); margin-top:2px; }
 .block-check { display:flex; align-items:center; gap:8px; font-weight:700; font-size:14px; margin-bottom:14px; cursor:pointer; }
 .block-check input { width:auto; margin:0; padding:0; }
@@ -130,6 +134,19 @@ footer a { color:#e8ddc2; }
 .status-tag.expired { color:#b3261e; border-color:#b3261e; }
 .status-tag.member { color:#9a7b24; border-color:#c19a3f; }
 .time-dur { font-size:12px; color:var(--muted); margin-top:2px; }
+/* Dashboard-only actual payment blank and selected-day total. */
+.row-done td { opacity:.78; }
+.payment-field { margin-top:8px; min-width:150px; display:grid; gap:6px; }
+.payment-label { display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+.payment-input { width:150px !important; max-width:100%; padding:7px 8px !important; margin:3px 0 0 !important; border-radius:8px !important; font-size:15px !important; font-weight:700; }
+.payment-feedback { font-size:11px; color:var(--ok); min-height:16px; margin-top:2px; max-width:150px; }
+.payment-feedback.error { color:#991b1b; font-weight:700; }
+.payment-total { margin-top:14px; border:2px solid var(--accent-light); background:#fbf6ea; border-radius:12px; padding:14px 16px; }
+.payment-day-total { font-size:22px; font-weight:900; color:var(--accent); }
+.payment-total-detail { font-size:14px; font-weight:700; margin-top:3px; }
+.payment-pending-detail { color:#8a5a00; }
+.payment-method-select, .payment-interac-name-input { font-size:13px !important; font-weight:600; }
+.payment-hint { margin:8px 0 0; }
 #addBookingForm, #editBookingForm { margin-top:18px; background:#fbf6ea; border:1px solid var(--line); border-radius:12px; padding:18px; }
 #addBookingForm h3, #editBookingForm h3 { margin-top:0; }
 .alert.success { background:#f0fdf4; border:1px solid #bbf7d0; color:#166534; }

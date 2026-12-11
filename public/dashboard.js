@@ -756,7 +756,7 @@ function renderDayDetail() {
     tdTime.textContent = '2:00 PM';
     tr.appendChild(tdTime);
     const tdNote = document.createElement('td');
-    tdNote.colSpan = 4;
+    tdNote.colSpan = 5;
     tdNote.className = 'muted';
     tdNote.textContent = '🍽️ Lunch break — 2:00–2:30 PM (blocked daily)';
     tr.appendChild(tdNote);
@@ -766,7 +766,7 @@ function renderDayDetail() {
 
   const tbody = $('dayRows');
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">${isTuesday ? 'Closed on Tuesdays.' : isBlocked ? 'Day blocked — no bookings.' : 'No bookings yet.'}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="muted">${isTuesday ? 'Closed on Tuesdays.' : isBlocked ? 'Day blocked — no bookings.' : 'No bookings yet.'}</td></tr>`;
     if (showLunch) tbody.appendChild(lunchRow());
     renderPaymentTotal();
     return;
@@ -784,7 +784,7 @@ function renderDayDetail() {
     if (b.status === 'completed') tr.classList.add('row-done');
     if (b.status === 'cancelled') tr.classList.add('row-cancelled');
     if (b.blocked) tr.classList.add('row-blocked');
-    tr.innerHTML = '<td></td><td></td><td></td><td></td><td></td>';
+    tr.innerHTML = '<td></td><td></td><td></td><td></td><td></td><td></td>';
     const tds = tr.querySelectorAll('td');
     // TIME: start time, with the duration beneath it. A blocked row
     // has no service — its length is the time it occupies.
@@ -800,9 +800,6 @@ function renderDayDetail() {
       dur.textContent = `${durMin} min`;
       tds[0].appendChild(dur);
     }
-    // Actual-money blank right under the appointment time. Blocked
-    // rows (and the lunch row) have no client and get no field.
-    if (!b.blocked) tds[0].appendChild(createPaymentField(b));
     // CUSTOMER (+ status tag for completed/cancelled/blocked rows).
     if (b.blocked) {
       tds[1].textContent = 'Blocked';
@@ -890,6 +887,10 @@ function renderDayDetail() {
         actions.appendChild(cancelBtn);
       }
     }
+    // PAYMENT: its own last column at the right end, away from the
+    // appointment time (owner's 2026-12-11 correction — under the
+    // time it was confusing). Blocked and lunch rows get no field.
+    if (!b.blocked) tds[5].appendChild(createPaymentField(b));
     tbody.appendChild(tr);
   });
   // No booking at/after 2:30 PM — the lunch row goes at the end.

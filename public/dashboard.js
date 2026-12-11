@@ -15,6 +15,8 @@ const state = {
   selectedDate: null, // YYYY-MM-DD
   addSelectedTime: null, // time string picked in the Add slot grid
   editSelectedTime: null, // time string picked in the Edit slot grid
+  addAddons: [], // ticked D Tan/Scrub extras in the Add form
+  editAddons: [], // ticked D Tan/Scrub extras in the Edit form
 };
 
 function vancouverToday() {
@@ -144,16 +146,76 @@ async function loadAll() {
 // Auto-refresh: the dashboard updates itself every 30 seconds, so the
 // owner never has to refresh the page to see a new online booking.
 // Skipped while the Add or Edit booking form is open (a reload would
-// reset the service picker and its slot grid mid-edit), before unlock,
-// and while a refresh is already in flight.
+// reset the service picker and its slot grid mid-edit), while a
+// payment amount, type dropdown, or Interac name is focused, dirty,
+// invalid, queued, or saving (a reload must never wipe money being typed), before unlock, and while a refresh
+// is already in flight.
 const AUTO_REFRESH_MS = 30000;
 let refreshInFlight = false;
 async function autoRefreshTick() {
   if (refreshInFlight || !state.adminToken) return;
   if (!$('addBookingForm').classList.contains('hidden')) return;
   if (!$('editBookingForm').classList.contains('hidden')) return;
+  if (paymentInputBusy()) return;
   refreshInFlight = true;
   try { await loadAll(); } finally { refreshInFlight = false; }
+}
+
+// Optional D Tan / Scrub extras (owner's 2026-12-11 decision), the
+// same tick boxes as the public site. The main serviceId stays the
+// booking's serviceId, so a Haircut & Beard + D Tan row still counts
+// as one membership haircut. The owner sees the total price and the
+// actual total minutes here; clients never see durations.
+const ADDON_SERVICE_IDS = ['d-tan', 'scrub'];
+function addonKey(prefix) { return prefix === 'add' ? 'addAddons' : 'editAddons'; }
+function dashboardCombo(prefix) {
+  const main = state.services.find((s) => s.id === $(`${prefix}Service`).value);
+  if (!main) return null;
+  const extras = state[addonKey(prefix)]
+    .map((id) => state.services.find((s) => s.id === id)).filter(Boolean);
+  const price = main.price + extras.reduce((sum, s) => sum + s.price, 0);
+  return {
+    main,
+    name: [main.name, ...extras.map((s) => s.name)].join(' + '),
+    priceLabel: String(main.priceLabel || '').startsWith('from ') ? `from $${price}` : `$${price}`,
+    duration: main.duration + extras.reduce((sum, s) => sum + s.duration, 0),
+  };
+}
+function updateAddonTotal(prefix) {
+  const combo = dashboardCombo(prefix);
+  $(`${prefix}AddonTotal`).textContent = combo
+    ? `${combo.name} — Total ${combo.priceLabel} (${combo.duration} min)` : '';
+}
+function renderAddonOptions(prefix) {
+  const main = state.services.find((s) => s.id === $(`${prefix}Service`).value);
+  const box = $(`${prefix}AddonOptions`);
+  if (!main || !box) return;
+  const key = addonKey(prefix);
+  state[key] = ADDON_SERVICE_IDS.filter((id) => state[key].includes(id) && id !== main.id);
+  box.innerHTML = '';
+  ADDON_SERVICE_IDS.filter((id) => id !== main.id).forEach((id) => {
+    const extra = state.services.find((s) => s.id === id);
+    if (!extra) return;
+    const label = document.createElement('label');
+    label.className = 'addon-check';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = id;
+    input.checked = state[key].includes(id);
+    input.addEventListener('change', () => {
+      state[key] = ADDON_SERVICE_IDS.filter((x) =>
+        x !== main.id && (x === id ? input.checked : state[key].includes(x)));
+      updateAddonTotal(prefix);
+      if (prefix === 'add') loadAddSlots(); else loadEditSlots();
+    });
+    label.appendChild(input);
+    label.appendChild(document.createTextNode(`Add ${extra.name} — +${extra.priceLabel} (${extra.duration} min)`));
+    box.appendChild(label);
+  });
+  updateAddonTotal(prefix);
+}
+function addonQuery(ids) {
+  return ids.length ? `&addons=${encodeURIComponent(ids.join(','))}` : '';
 }
 
 function fillServiceSelect() {
@@ -166,6 +228,8 @@ function fillServiceSelect() {
       sel.appendChild(opt);
     });
   });
+  renderAddonOptions('add');
+  renderAddonOptions('edit');
 }
 
 // ---------------------------------------------------------------------------
@@ -414,6 +478,241 @@ function membershipHaircutNumber(b) {
   return idx >= 0 && no <= 3 ? no : 0;
 }
 
+// Dashboard-only actual payments (owner's 2026-12-11 request). Each
+// client row gets an amount blank and a payment-type dropdown under
+// its time, in his exact order: Till, Cash, Koho, Scotia, Interac,
+// Pending. Interac alone shows an editable name blank; the stored
+// name is kept if he switches away and back, and never affects money.
+// Till means machine/card, so only 95% counts, once: 47.5 Till is
+// exactly 45.125 (typed "47.5 Till" remains only a safeguard).
+// Pending is for the owner's memory -- he collects it himself later
+// -- so a Pending amount IS included in the day total and shown again
+// only as a reminder, never double-counted. Money is summed in
+// integer ten-thousandths of a dollar (full cents x 100, Till cents
+// x 95), never with floating-point and never by rounding a Till
+// payment to cents first.
+const PAYMENT_METHODS = ['Till', 'Cash', 'Koho', 'Scotia', 'Interac', 'Pending'];
+function paymentInputBusy() {
+  return !!document.querySelector(
+    '.payment-input:focus, .payment-input[data-dirty="1"], .payment-input[data-saving="1"]');
+}
+function calculateDayPayments(rows) {
+  const clients = (rows || []).filter((b) => !b.blocked && b.status !== 'cancelled');
+  let cashUnits = 0;
+  let tillUnits = 0;
+  let filled = 0;
+  let pending = 0;
+  let pendingWithAmount = 0;
+  let pendingEnteredUnits = 0;
+  let pendingIncludedUnits = 0;
+  clients.forEach((b) => {
+    const isPending = typeof b.paymentPending === 'boolean'
+      ? b.paymentPending : b.paymentMethod === 'Pending';
+    const isTill = typeof b.paymentTillEffective === 'boolean'
+      ? b.paymentTillEffective : (!!b.paymentTill || b.paymentMethod === 'Till');
+    if (isPending) pending++;
+    if (!Number.isInteger(b.paymentCents)) return;
+    filled++;
+    const includedUnits = b.paymentCents * (isTill ? 95 : 100);
+    if (isTill) tillUnits += includedUnits;
+    else cashUnits += includedUnits;
+    if (isPending) {
+      pendingWithAmount++;
+      pendingEnteredUnits += b.paymentCents * 100;
+      pendingIncludedUnits += includedUnits;
+    }
+  });
+  return {
+    cashUnits, tillUnits, totalUnits: cashUnits + tillUnits,
+    filled, appointments: clients.length,
+    pending, pendingWithAmount, pendingEnteredUnits, pendingIncludedUnits,
+  };
+}
+function formatPaymentUnits(units) {
+  const dollars = Math.floor(units / 10000);
+  let fraction = String(units % 10000).padStart(4, '0');
+  // Keep normal cents, plus any exact third/fourth decimal from the
+  // 5% Till deduction: $45.00, $45.125, $45.1345.
+  while (fraction.length > 2 && fraction.endsWith('0')) fraction = fraction.slice(0, -1);
+  return `$${dollars}.${fraction}`;
+}
+function formatPendingPaymentLine(totals) {
+  if (!totals.pending) return '';
+  const label = `Pending: ${totals.pending} appointment${totals.pending === 1 ? '' : 's'}`;
+  if (!totals.pendingWithAmount) return `${label} · no amount entered`;
+  const entered = formatPaymentUnits(totals.pendingEnteredUnits);
+  const included = formatPaymentUnits(totals.pendingIncludedUnits);
+  const amount = totals.pendingEnteredUnits === totals.pendingIncludedUnits
+    ? `${included} already included in total`
+    : `${entered} entered, ${included} already included in total after Till 5%`;
+  const missing = totals.pending - totals.pendingWithAmount;
+  return `${label} · ${amount}${missing ? ` · ${missing} with no amount` : ''}`;
+}
+function renderPaymentTotal() {
+  const box = $('dayPaymentTotal');
+  if (!box) return;
+  const totals = calculateDayPayments(state.bookings.filter((b) => b.date === state.selectedDate));
+  box.classList.toggle('hidden', totals.appointments === 0);
+  box.innerHTML = '';
+  if (!totals.appointments) return;
+  const main = document.createElement('div');
+  main.className = 'payment-day-total';
+  main.textContent = `Day total: ${formatPaymentUnits(totals.totalUnits)}`;
+  const detail = document.createElement('div');
+  detail.className = 'payment-total-detail';
+  detail.textContent = `Cash/other: ${formatPaymentUnits(totals.cashUnits)} · Till after 5%: ${formatPaymentUnits(totals.tillUnits)} · Amounts filled: ${totals.filled} of ${totals.appointments}`;
+  box.appendChild(main);
+  box.appendChild(detail);
+  const pendingLine = formatPendingPaymentLine(totals);
+  if (pendingLine) {
+    const pending = document.createElement('div');
+    pending.className = 'payment-total-detail payment-pending-detail';
+    pending.textContent = pendingLine;
+    box.appendChild(pending);
+  }
+}
+function createPaymentField(b) {
+  const wrap = document.createElement('div');
+  wrap.className = 'payment-field';
+  // Saves for this appointment are serialized, and each request sends
+  // only its own field. Changing the dropdown while the amount or
+  // Interac name is saving (or the reverse) cannot wipe another field.
+  let saveQueue = Promise.resolve();
+  function addPaymentControl({ field, labelText, className, placeholder, title, value, maxLength, options, onValue }) {
+    const controlWrap = document.createElement('div');
+    controlWrap.className = 'payment-control';
+    const label = document.createElement('label');
+    label.className = 'payment-label';
+    label.textContent = labelText;
+    const input = document.createElement(options ? 'select' : 'input');
+    input.className = `payment-input ${className}`;
+    if (options) {
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = 'Select';
+      input.appendChild(blank);
+      options.forEach((method) => {
+        const option = document.createElement('option');
+        option.value = method;
+        option.textContent = method;
+        input.appendChild(option);
+      });
+    } else {
+      input.type = 'text';
+      input.autocomplete = 'off';
+      input.placeholder = placeholder;
+      if (maxLength) input.maxLength = maxLength;
+    }
+    input.title = title;
+    input.setAttribute('aria-label', `${labelText} for ${b.time} appointment`);
+    input.value = value || '';
+    input.dataset.savedValue = input.value;
+    label.appendChild(input);
+    controlWrap.appendChild(label);
+    const feedback = document.createElement('div');
+    feedback.className = 'payment-feedback';
+    feedback.setAttribute('aria-live', 'polite');
+    controlWrap.appendChild(feedback);
+    wrap.appendChild(controlWrap);
+
+    async function savePaymentNow() {
+      const submitted = input.value;
+      if (submitted === input.dataset.savedValue) {
+        delete input.dataset.dirty;
+        delete input.dataset.saving;
+        return;
+      }
+      input.dataset.saving = '1';
+      feedback.className = 'payment-feedback';
+      feedback.textContent = 'Saving…';
+      try {
+        const saved = await api(`/api/bookings/${encodeURIComponent(b.id)}/payment`, {
+          method: 'POST', body: JSON.stringify({ [field]: submitted }),
+        });
+        const row = state.bookings.find((x) => String(x.id) === String(b.id)) || b;
+        row.paymentText = saved.paymentText || '';
+        row.paymentCents = saved.paymentCents ?? null;
+        row.paymentTill = !!saved.paymentTill;
+        row.paymentMethod = saved.paymentMethod || '';
+        row.paymentInteracName = saved.paymentInteracName || '';
+        row.paymentPending = !!saved.paymentPending;
+        row.paymentTillEffective = !!saved.paymentTillEffective;
+        input.dataset.savedValue = saved[field] || '';
+        if (input.value === submitted) {
+          input.value = input.dataset.savedValue;
+          delete input.dataset.dirty;
+          feedback.textContent = 'Saved';
+          if (onValue) onValue();
+        } else {
+          // He changed it again while the save was in flight; keep the
+          // newer value dirty and protected instead of replacing it.
+          input.dataset.dirty = '1';
+          feedback.textContent = '';
+        }
+        renderPaymentTotal();
+      } catch (e) {
+        input.dataset.dirty = '1';
+        feedback.className = 'payment-feedback error';
+        feedback.textContent = e.message;
+      } finally {
+        delete input.dataset.saving;
+      }
+    }
+    function savePayment() {
+      // Mark queued work saving immediately so auto-refresh stays away
+      // even while another field's request is finishing.
+      if (input.value !== input.dataset.savedValue) input.dataset.saving = '1';
+      saveQueue = saveQueue.then(savePaymentNow, savePaymentNow);
+      return saveQueue;
+    }
+    function markDirty() {
+      if (input.value === input.dataset.savedValue) delete input.dataset.dirty;
+      else input.dataset.dirty = '1';
+      if (input.dataset.saving !== '1') {
+        feedback.className = 'payment-feedback';
+        feedback.textContent = '';
+      }
+    }
+    input.addEventListener('input', markDirty);
+    if (options) {
+      input.addEventListener('change', () => {
+        markDirty();
+        if (onValue) onValue();
+        savePayment();
+      });
+    } else {
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); savePayment(); }
+      });
+    }
+    input.addEventListener('blur', savePayment);
+    return { input, wrap: controlWrap };
+  }
+
+  addPaymentControl({
+    field: 'paymentText', labelText: 'Payment', className: 'payment-amount-input',
+    placeholder: '$', title: 'Actual payment amount — for example 45 or 47.5',
+    value: b.paymentText,
+  });
+  let methodControl;
+  let interacControl;
+  function updateInteracNameVisibility() {
+    if (interacControl && methodControl)
+      interacControl.wrap.classList.toggle('hidden', methodControl.input.value !== 'Interac');
+  }
+  methodControl = addPaymentControl({
+    field: 'paymentMethod', labelText: 'Payment type', className: 'payment-method-select',
+    title: 'Till, Cash, Koho, Scotia, Interac, or Pending',
+    value: b.paymentMethod, options: PAYMENT_METHODS, onValue: updateInteracNameVisibility,
+  });
+  interacControl = addPaymentControl({
+    field: 'paymentInteracName', labelText: 'Interac name', className: 'payment-interac-name-input',
+    placeholder: 'Interac name', title: 'Name for this Interac payment',
+    value: b.paymentInteracName, maxLength: 80,
+  });
+  updateInteracNameVisibility();
+  return wrap;
+}
 function renderDayDetail() {
   const ds = state.selectedDate;
   // Cancelled appointments are not shown at all — once cancelled, the
@@ -469,6 +768,7 @@ function renderDayDetail() {
   if (!rows.length) {
     tbody.innerHTML = `<tr><td colspan="5" class="muted">${isTuesday ? 'Closed on Tuesdays.' : isBlocked ? 'Day blocked — no bookings.' : 'No bookings yet.'}</td></tr>`;
     if (showLunch) tbody.appendChild(lunchRow());
+    renderPaymentTotal();
     return;
   }
   tbody.innerHTML = '';
@@ -491,16 +791,18 @@ function renderDayDetail() {
     const timeEl = document.createElement('div');
     timeEl.textContent = b.time;
     tds[0].appendChild(timeEl);
-    const svc = state.services.find((s) => s.id === b.serviceId);
-    const durMin = b.blocked
-      ? (b.endMinutes ?? 0) - (b.startMinutes ?? 0)
-      : (svc ? svc.duration : 0);
+    // Actual occupied minutes, so extras are included (Haircut &
+    // Beard + D Tan reads 60 min, not the main service's 45).
+    const durMin = (b.endMinutes ?? 0) - (b.startMinutes ?? 0);
     if (durMin > 0) {
       const dur = document.createElement('div');
       dur.className = 'time-dur';
       dur.textContent = `${durMin} min`;
       tds[0].appendChild(dur);
     }
+    // Actual-money blank right under the appointment time. Blocked
+    // rows (and the lunch row) have no client and get no field.
+    if (!b.blocked) tds[0].appendChild(createPaymentField(b));
     // CUSTOMER (+ status tag for completed/cancelled/blocked rows).
     if (b.blocked) {
       tds[1].textContent = 'Blocked';
@@ -592,6 +894,7 @@ function renderDayDetail() {
   });
   // No booking at/after 2:30 PM — the lunch row goes at the end.
   if (showLunch && !lunchInserted) tbody.appendChild(lunchRow());
+  renderPaymentTotal();
 }
 
 // ---------------------------------------------------------------------------
@@ -802,6 +1105,7 @@ function syncBlockFields() {
   $('addSubmitBtn').textContent = blocked ? 'Block this time' : 'Save booking';
   $('addDurationRow').classList.toggle('hidden', !blocked);
   $('addServiceRow').classList.toggle('hidden', blocked);
+  $('addAddonRow').classList.toggle('hidden', blocked);
 }
 
 async function loadAddSlots() {
@@ -815,7 +1119,7 @@ async function loadAddSlots() {
     // owner set, not for a service's length.
     const qs = blocked
       ? `duration=${encodeURIComponent($('addDuration').value)}`
-      : `serviceId=${encodeURIComponent($('addService').value)}`;
+      : `serviceId=${encodeURIComponent($('addService').value)}${addonQuery(state.addAddons)}`;
     const data = await api(`/api/slots?date=${encodeURIComponent(state.selectedDate)}&${qs}&ownerGrid=1`);
     if (data.closed || data.slots.length === 0) {
       hint.textContent = data.message || 'No times available on that day.';
@@ -845,6 +1149,8 @@ function showAddForm() {
   $('addBlock').checked = false;
   $('addDuration').value = '30';
   state.addSelectedTime = null;
+  state.addAddons = [];
+  renderAddonOptions('add');
   syncBlockFields();
   $('addBookingForm').classList.remove('hidden');
   $('addSuccess').classList.add('hidden');
@@ -885,7 +1191,7 @@ async function submitAddBooking(ev) {
     };
     // A block has a duration the owner sets, not a service.
     if (blocked) body.duration = Number($('addDuration').value);
-    else body.serviceId = $('addService').value;
+    else { body.serviceId = $('addService').value; body.addons = state.addAddons; }
     const res = await api('/api/bookings', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -901,6 +1207,8 @@ async function submitAddBooking(ev) {
     $('addNotes').value = '';
     $('addBlock').checked = false;
     state.addSelectedTime = null;
+    state.addAddons = [];
+    renderAddonOptions('add');
     syncBlockFields();
     const bookings = await api('/api/bookings');
     state.bookings = bookings;
@@ -940,7 +1248,7 @@ async function loadEditSlots() {
     // A blocked row's grid is built for its duration, not a service's.
     const qs = blocked
       ? `duration=${encodeURIComponent($('editDuration').value)}`
-      : `serviceId=${encodeURIComponent($('editService').value)}`;
+      : `serviceId=${encodeURIComponent($('editService').value)}${addonQuery(state.editAddons)}`;
     // Exclude the booking being edited — its own time is free to
     // re-pick (the owner is moving it), so the grid must not treat it
     // as taken. This matters most when the service changes: without it
@@ -952,7 +1260,10 @@ async function loadEditSlots() {
     // date and service are unchanged (the excludeId above already
     // covers it in most cases) — but never when that time is already
     // past (past slots are never shown).
-    if (original && original.date === date && (blocked || original.serviceId === $('editService').value)
+    const sameAddons = JSON.stringify(ADDON_SERVICE_IDS.filter((id) => (original?.addons || []).includes(id)))
+      === JSON.stringify(state.editAddons);
+    if (original && original.date === date
+      && (blocked || (original.serviceId === $('editService').value && sameAddons))
       && !times.includes(original.time) && !isPastSlot(date, original.time)) {
       times.unshift(original.time);
     }
@@ -976,9 +1287,15 @@ function showEditForm(b) {
   const blocked = !!b.blocked;
   state.editBlocked = blocked;
   $('editServiceRow').classList.toggle('hidden', blocked);
+  $('editAddonRow').classList.toggle('hidden', blocked);
   $('editDurationRow').classList.toggle('hidden', !blocked);
   if (blocked) $('editDuration').value = (b.endMinutes ?? 0) - (b.startMinutes ?? 0) || 30;
-  else $('editService').value = b.serviceId;
+  else {
+    $('editService').value = b.serviceId;
+    // Preserve the stored extras exactly when the form opens.
+    state.editAddons = Array.isArray(b.addons) ? [...b.addons] : [];
+    renderAddonOptions('edit');
+  }
   $('editDate').value = b.date;
   $('editName').value = b.name;
   $('editPhone').value = b.phone;
@@ -1027,7 +1344,7 @@ async function submitEditBooking(ev) {
     };
     // A blocked row keeps its duration, not a service.
     if (state.editBlocked) body.duration = Number($('editDuration').value);
-    else body.serviceId = $('editService').value;
+    else { body.serviceId = $('editService').value; body.addons = state.editAddons; }
     const updated = await api(`/api/bookings/${$('editId').value}`, {
       method: 'PUT',
       body: JSON.stringify(body),
@@ -1065,12 +1382,12 @@ $('blockDayBtn').onclick = toggleBlockDay;
 $('addBookingBtn').onclick = showAddForm;
 $('cancelAddBtn').onclick = hideAddForm;
 $('addBookingForm').addEventListener('submit', submitAddBooking);
-$('addService').addEventListener('change', loadAddSlots);
+$('addService').addEventListener('change', () => { renderAddonOptions('add'); loadAddSlots(); });
 $('addBlock').addEventListener('change', () => { syncBlockFields(); loadAddSlots(); });
 $('addDuration').addEventListener('change', () => { if ($('addBlock').checked) loadAddSlots(); });
 $('cancelEditBtn').onclick = hideEditForm;
 $('editBookingForm').addEventListener('submit', submitEditBooking);
-$('editService').addEventListener('change', loadEditSlots);
+$('editService').addEventListener('change', () => { renderAddonOptions('edit'); loadEditSlots(); });
 $('editDuration').addEventListener('change', loadEditSlots);
 $('editDate').addEventListener('change', loadEditSlots);
 $('dashUnlockBtn').onclick = unlockDashboard;

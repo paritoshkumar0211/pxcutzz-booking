@@ -59,7 +59,7 @@ const SERVICES = [
   { id: 'skin-fade-haircut', name: 'Skin Fade (Haircut)', price: 25, priceLabel: '$25', duration: 30 },
   { id: 'haircut-beard', name: 'Haircut & Beard', price: 45, priceLabel: '$45', duration: 45 },
   { id: 'hair-perms', name: 'Hair Perms', price: 120, priceLabel: '$120', duration: 60 },
-  { id: 'mens-facial', name: "Men's Facial Treatments", price: 50, priceLabel: 'from $50', duration: 30 },
+  { id: 'mens-facial', name: "Men's Facial Treatments", price: 50, priceLabel: 'from $50', duration: 45 },
   { id: 'beard-trimming-styling', name: 'Beard Trimming and Lineup', price: 20, priceLabel: '$20', duration: 30, placeholderDuration: true },
   { id: 'beard-trim-waxing', name: 'Beard Trim and Waxing', price: 25, priceLabel: '$25', duration: 30 },
   { id: 'beard-lineup', name: 'Beard Lineup (Straight Razor)', price: 10, priceLabel: '$10', duration: 15 },
@@ -67,16 +67,19 @@ const SERVICES = [
   { id: 'scrub', name: 'Scrub', price: 25, priceLabel: '$25', duration: 15, placeholderDuration: true },
 ];
 
-// Optional D Tan / Scrub extras (owner's 2026-12-11 decision): many
-// clients want D Tan with their Haircut & Beard and used to have to go
-// back and make a second booking. They can now tick one or both extras
-// while booking, and everything becomes ONE appointment and one row.
+// Optional D Tan / Scrub / Men's Facial Treatments extras (owner's
+// 2026-12-11 decisions): many clients want D Tan with their Haircut &
+// Beard and used to have to go back and make a second booking. They
+// can now tick any combination of the three extras while booking,
+// and everything becomes ONE appointment and one row. Men's Facial
+// Treatments is 45 minutes going forward (was 30); existing bookings
+// keep their stored end time.
 // The main serviceId is deliberately preserved — a Haircut & Beard +
 // D Tan booking is still serviceId "haircut-beard", so membership
 // counting sees exactly one membership haircut. Extra IDs are stored
 // separately in bookings.addons, and the stored service name is the
 // full combo so the dashboard and texts never hide an extra.
-const ADDON_SERVICE_IDS = ['d-tan', 'scrub'];
+const ADDON_SERVICE_IDS = ['d-tan', 'scrub', 'mens-facial'];
 
 // Stored add-ons may be an array (JSON fallback), a JSON string
 // (SQLite/Turso), or missing entirely on legacy bookings.
@@ -91,13 +94,14 @@ function parseStoredAddons(value) {
 
 // Validate client/dashboard input. Accepts an array in JSON bodies or
 // a comma-separated/repeated query value for slots. Returns canonical
-// IDs (D Tan before Scrub), or null for anything invalid: an unknown
-// extra, a duplicate, more than two, or the main service again.
+// IDs (D Tan, Scrub, then Men's Facial Treatments), or null for
+// anything invalid: an unknown extra, a duplicate, more than three,
+// or the main service again.
 function validateAddons(input, mainServiceId) {
   if (input === undefined || input === null || input === '') return [];
   let ids = input;
   if (typeof ids === 'string') ids = ids.split(',').map((s) => s.trim()).filter(Boolean);
-  if (!Array.isArray(ids) || ids.length > 2) return null;
+  if (!Array.isArray(ids) || ids.length > ADDON_SERVICE_IDS.length) return null;
   if (ids.some((id) => typeof id !== 'string' || !ADDON_SERVICE_IDS.includes(id) || id === mainServiceId)) return null;
   if (new Set(ids).size !== ids.length) return null;
   return ADDON_SERVICE_IDS.filter((id) => ids.includes(id));
@@ -110,8 +114,10 @@ function hasAddonInput(input) {
 }
 
 // One effective service for a main service plus extras: combo name,
-// total duration and total price. A "from" main price stays a "from"
-// total (Men's Facial + D Tan is "from $65", never a fixed $65).
+// total duration and total price. If the main service OR any extra
+// has a "from" price, the total stays a "from" total (Men's Facial +
+// D Tan is "from $65" and Haircut & Beard + Men's Facial Treatments
+// is "from $95", never fixed amounts).
 // gridDuration keeps the MAIN service's grid step where the old grid
 // applies, so D Tan + Scrub still starts every 15 minutes and the
 // dashboard keeps its own-duration flexibility.
@@ -122,7 +128,7 @@ function combinedService(main, addonIds = []) {
     ...main,
     name: [main.name, ...extras.map((s) => s.name)].join(' + '),
     price,
-    priceLabel: String(main.priceLabel || '').startsWith('from ') ? `from $${price}` : `$${price}`,
+    priceLabel: [main, ...extras].some((s) => String(s.priceLabel || '').startsWith('from ')) ? `from $${price}` : `$${price}`,
     duration: main.duration + extras.reduce((sum, s) => sum + s.duration, 0),
     gridDuration: main.duration,
     addons: extras.map((s) => s.id),
@@ -258,7 +264,7 @@ function initSqlite() {
     if (!cols.includes('blocked')) {
       db.exec('ALTER TABLE bookings ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0');
     }
-    // Migration: optional D Tan/Scrub extra IDs as JSON text.
+    // Migration: optional D Tan/Scrub/Men's Facial extra IDs as JSON text.
     if (!cols.includes('addons')) {
       db.exec("ALTER TABLE bookings ADD COLUMN addons TEXT NOT NULL DEFAULT '[]'");
     }
@@ -468,7 +474,7 @@ async function initTurso() {
   if (!names.includes('blocked')) {
     await client.execute('ALTER TABLE bookings ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0');
   }
-  // Same D Tan/Scrub add-ons migration as the SQLite store.
+  // Same D Tan/Scrub/Men's Facial add-ons migration as the SQLite store.
   if (!names.includes('addons')) {
     await client.execute("ALTER TABLE bookings ADD COLUMN addons TEXT NOT NULL DEFAULT '[]'");
   }
@@ -1809,7 +1815,15 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
     if (parsed === null) return res.status(400).json({ error: 'Duration must be 15–480 minutes, in 15-minute steps.' });
     blockDuration = parsed;
   }
-  const apptDuration = isBlockedRow ? blockDuration : service.duration;
+  // An unchanged service + extras combination keeps the booking's
+  // stored length, so a facial booked when it was 30 minutes is not
+  // rewritten to 45 by a notes/name/time edit. Changing the service
+  // or extras uses the current total duration.
+  const existingDuration = (existing.endMinutes ?? 0) - (existing.startMinutes ?? 0);
+  const comboUnchanged = !isBlockedRow && service.id === existing.serviceId &&
+    JSON.stringify(addonIds) === JSON.stringify(parseStoredAddons(existing.addons).filter((id) => id !== existing.serviceId));
+  const apptDuration = isBlockedRow ? blockDuration
+    : (comboUnchanged && existingDuration > 0 ? existingDuration : service.duration);
   const newDate = date || existing.date;
   // Stored rows carry startMinutes, not a formatted time string — fall
   // back to that when the caller sends no time (e.g. a notes-only edit).

@@ -67,6 +67,122 @@ const SERVICES = [
   { id: 'scrub', name: 'Scrub', price: 25, priceLabel: '$25', duration: 15, placeholderDuration: true },
 ];
 
+// Optional D Tan / Scrub extras (owner's 2026-12-11 decision): many
+// clients want D Tan with their Haircut & Beard and used to have to go
+// back and make a second booking. They can now tick one or both extras
+// while booking, and everything becomes ONE appointment and one row.
+// The main serviceId is deliberately preserved — a Haircut & Beard +
+// D Tan booking is still serviceId "haircut-beard", so membership
+// counting sees exactly one membership haircut. Extra IDs are stored
+// separately in bookings.addons, and the stored service name is the
+// full combo so the dashboard and texts never hide an extra.
+const ADDON_SERVICE_IDS = ['d-tan', 'scrub'];
+
+// Stored add-ons may be an array (JSON fallback), a JSON string
+// (SQLite/Turso), or missing entirely on legacy bookings.
+function parseStoredAddons(value) {
+  let ids = value;
+  if (typeof ids === 'string') {
+    try { ids = JSON.parse(ids); } catch (_) { ids = ids.split(','); }
+  }
+  if (!Array.isArray(ids)) return [];
+  return ADDON_SERVICE_IDS.filter((id) => ids.includes(id));
+}
+
+// Validate client/dashboard input. Accepts an array in JSON bodies or
+// a comma-separated/repeated query value for slots. Returns canonical
+// IDs (D Tan before Scrub), or null for anything invalid: an unknown
+// extra, a duplicate, more than two, or the main service again.
+function validateAddons(input, mainServiceId) {
+  if (input === undefined || input === null || input === '') return [];
+  let ids = input;
+  if (typeof ids === 'string') ids = ids.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!Array.isArray(ids) || ids.length > 2) return null;
+  if (ids.some((id) => typeof id !== 'string' || !ADDON_SERVICE_IDS.includes(id) || id === mainServiceId)) return null;
+  if (new Set(ids).size !== ids.length) return null;
+  return ADDON_SERVICE_IDS.filter((id) => ids.includes(id));
+}
+
+function hasAddonInput(input) {
+  if (input === undefined || input === null || input === '') return false;
+  if (Array.isArray(input)) return input.length > 0;
+  return String(input).trim() !== '';
+}
+
+// One effective service for a main service plus extras: combo name,
+// total duration and total price. A "from" main price stays a "from"
+// total (Men's Facial + D Tan is "from $65", never a fixed $65).
+// gridDuration keeps the MAIN service's grid step where the old grid
+// applies, so D Tan + Scrub still starts every 15 minutes and the
+// dashboard keeps its own-duration flexibility.
+function combinedService(main, addonIds = []) {
+  const extras = addonIds.map((id) => SERVICES.find((s) => s.id === id)).filter(Boolean);
+  const price = main.price + extras.reduce((sum, s) => sum + s.price, 0);
+  return {
+    ...main,
+    name: [main.name, ...extras.map((s) => s.name)].join(' + '),
+    price,
+    priceLabel: String(main.priceLabel || '').startsWith('from ') ? `from $${price}` : `$${price}`,
+    duration: main.duration + extras.reduce((sum, s) => sum + s.duration, 0),
+    gridDuration: main.duration,
+    addons: extras.map((s) => s.id),
+  };
+}
+
+// Display service for a stored booking, rebuilding the combo and its
+// total price from the durable add-on IDs. Legacy bookings and old
+// service IDs keep their stored name.
+function bookingServiceDisplay(booking) {
+  const main = SERVICES.find((s) => s.id === booking.serviceId);
+  if (!main) {
+    return {
+      id: booking.serviceId, name: booking.serviceName, priceLabel: '',
+      duration: (booking.endMinutes ?? 0) - (booking.startMinutes ?? 0), addons: [],
+    };
+  }
+  const addons = parseStoredAddons(booking.addons).filter((id) => id !== main.id);
+  return combinedService(main, addons);
+}
+
+// Dashboard-only actual payments (owner's 2026-12-11 request). He
+// fills one blank beside each appointment as money comes in and picks
+// the payment type: Till was paid on the machine and only 95% of it
+// counts (47.5 Till adds exactly 45.125, not 47.5). The entered text is kept for the dashboard, and
+// the amount is also stored as integer cents plus a Till flag, so
+// totals never depend on binary floating-point or per-payment cent
+// rounding. A dropdown records how it was paid, in his exact order:
+// Till, Cash, Koho, Scotia, Interac, Pending. Interac also has an
+// editable name, kept if he switches away and back; the name never
+// affects money. Pending is only a memory reminder: its amount still
+// counts in the day total. Typed "Till" in the amount remains a
+// safeguard, but Till by amount and/or dropdown means one 5%
+// deduction, never two. Payment fields are deliberately absent from
+// publicBooking() below; only adminBooking() may expose them.
+const MAX_PAYMENT_CENTS = 10000 * 100;
+function parsePaymentInput(input) {
+  if (typeof input !== 'string') return null;
+  const text = input.trim().replace(/\s+/g, ' ');
+  if (!text) return { paymentText: '', paymentCents: null, paymentTill: false };
+  const m = /^\$?\s*(\d+)(?:\.(\d{1,2}))?\s*(till)?$/i.exec(text);
+  if (!m) return null;
+  const cents = Number(m[1]) * 100 + Number(String(m[2] || '').padEnd(2, '0') || 0);
+  if (!Number.isSafeInteger(cents) || cents < 0 || cents > MAX_PAYMENT_CENTS) return null;
+  return { paymentText: text, paymentCents: cents, paymentTill: !!m[3] };
+}
+const PAYMENT_METHODS = ['Till', 'Cash', 'Koho', 'Scotia', 'Interac', 'Pending'];
+function parsePaymentMethod(input) {
+  if (typeof input !== 'string') return null;
+  const method = input.trim();
+  if (!method) return '';
+  return PAYMENT_METHODS.find((m) => m.toLowerCase() === method.toLowerCase()) || null;
+}
+const MAX_PAYMENT_INTERAC_NAME_LENGTH = 80;
+function parsePaymentInteracName(input) {
+  if (typeof input !== 'string') return null;
+  const name = input.trim().replace(/\s+/g, ' ');
+  return name.length <= MAX_PAYMENT_INTERAC_NAME_LENGTH ? name : null;
+}
+
 const OPENING_HOURS = { open: '9:00 AM', close: '9:00 PM', closedDay: 'Tuesday' };
 
 // ---------------------------------------------------------------------------
@@ -95,6 +211,12 @@ function initSqlite() {
     email_sent INTEGER NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '',
     blocked INTEGER NOT NULL DEFAULT 0,
+    addons TEXT NOT NULL DEFAULT '[]',
+    payment_text TEXT NOT NULL DEFAULT '',
+    payment_cents INTEGER,
+    payment_till INTEGER NOT NULL DEFAULT 0,
+    payment_method TEXT NOT NULL DEFAULT '',
+    payment_interac_name TEXT NOT NULL DEFAULT '',
     reminder_3h_sent INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   )`);
@@ -136,6 +258,27 @@ function initSqlite() {
     if (!cols.includes('blocked')) {
       db.exec('ALTER TABLE bookings ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0');
     }
+    // Migration: optional D Tan/Scrub extra IDs as JSON text.
+    if (!cols.includes('addons')) {
+      db.exec("ALTER TABLE bookings ADD COLUMN addons TEXT NOT NULL DEFAULT '[]'");
+    }
+    // Migration: dashboard-only actual payment text, integer cents,
+    // and machine/Till flag. Existing bookings simply start blank.
+    if (!cols.includes('payment_text')) {
+      db.exec("ALTER TABLE bookings ADD COLUMN payment_text TEXT NOT NULL DEFAULT ''");
+    }
+    if (!cols.includes('payment_cents')) {
+      db.exec('ALTER TABLE bookings ADD COLUMN payment_cents INTEGER');
+    }
+    if (!cols.includes('payment_till')) {
+      db.exec('ALTER TABLE bookings ADD COLUMN payment_till INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!cols.includes('payment_method')) {
+      db.exec("ALTER TABLE bookings ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''");
+    }
+    if (!cols.includes('payment_interac_name')) {
+      db.exec("ALTER TABLE bookings ADD COLUMN payment_interac_name TEXT NOT NULL DEFAULT ''");
+    }
     // Migration: renewal-reminder flag on members (added with the
     // 1-month membership expiry). Tolerates tables created before it.
     const memberCols = db.prepare('PRAGMA table_info(members)').all().map((c) => c.name);
@@ -162,11 +305,11 @@ function initSqlite() {
     insert: (b) => {
       const r = db.prepare(
         `INSERT INTO bookings (service_id, service_name, date, start_minutes, end_minutes,
-          name, phone, email, status, email_sent, created_at, notes, blocked)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)`
+          name, phone, email, status, email_sent, created_at, notes, blocked, addons)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?)`
       ).run(b.serviceId, b.serviceName, b.date, b.startMinutes, b.endMinutes,
         b.name, b.phone, b.email, b.emailSent ? 1 : 0, new Date().toISOString(),
-        b.notes || '', b.blocked ? 1 : 0);
+        b.notes || '', b.blocked ? 1 : 0, JSON.stringify(b.addons || []));
       return db.prepare('SELECT * FROM bookings WHERE id = ?').get(r.lastInsertRowid);
     },
     confirm: (id) => {
@@ -188,12 +331,13 @@ function initSqlite() {
       const map = {
         serviceId: 'service_id', serviceName: 'service_name', date: 'date',
         startMinutes: 'start_minutes', endMinutes: 'end_minutes',
-        name: 'name', phone: 'phone', email: 'email', notes: 'notes',
+        name: 'name', phone: 'phone', email: 'email', notes: 'notes', addons: 'addons',
+        paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name',
       };
       const cols = [];
       const args = [];
       for (const [key, col] of Object.entries(map)) {
-        if (f[key] !== undefined) { cols.push(`${col} = ?`); args.push(f[key]); }
+        if (f[key] !== undefined) { cols.push(`${col} = ?`); args.push(key === 'addons' ? JSON.stringify(f.addons || []) : key === 'paymentTill' ? (f.paymentTill ? 1 : 0) : f[key]); }
       }
       if (f.resetReminder) cols.push('reminder_sent = 0', 'reminder_3h_sent = 0', 'email_reminder_sent = 0');
       if (cols.length) {
@@ -279,6 +423,12 @@ async function initTurso() {
     email_sent INTEGER NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '',
     blocked INTEGER NOT NULL DEFAULT 0,
+    addons TEXT NOT NULL DEFAULT '[]',
+    payment_text TEXT NOT NULL DEFAULT '',
+    payment_cents INTEGER,
+    payment_till INTEGER NOT NULL DEFAULT 0,
+    payment_method TEXT NOT NULL DEFAULT '',
+    payment_interac_name TEXT NOT NULL DEFAULT '',
     reminder_3h_sent INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   )`);
@@ -318,6 +468,26 @@ async function initTurso() {
   if (!names.includes('blocked')) {
     await client.execute('ALTER TABLE bookings ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0');
   }
+  // Same D Tan/Scrub add-ons migration as the SQLite store.
+  if (!names.includes('addons')) {
+    await client.execute("ALTER TABLE bookings ADD COLUMN addons TEXT NOT NULL DEFAULT '[]'");
+  }
+  // Same dashboard-only payment migration as the SQLite store.
+  if (!names.includes('payment_text')) {
+    await client.execute("ALTER TABLE bookings ADD COLUMN payment_text TEXT NOT NULL DEFAULT ''");
+  }
+  if (!names.includes('payment_cents')) {
+    await client.execute('ALTER TABLE bookings ADD COLUMN payment_cents INTEGER');
+  }
+  if (!names.includes('payment_till')) {
+    await client.execute('ALTER TABLE bookings ADD COLUMN payment_till INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!names.includes('payment_method')) {
+    await client.execute("ALTER TABLE bookings ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''");
+  }
+  if (!names.includes('payment_interac_name')) {
+    await client.execute("ALTER TABLE bookings ADD COLUMN payment_interac_name TEXT NOT NULL DEFAULT ''");
+  }
   // Same renewal-reminder migration as the SQLite store.
   const memberCols = await client.execute('PRAGMA table_info(members)');
   if (!memberCols.rows.map((c) => c.name).includes('renewal_reminder_sent')) {
@@ -340,11 +510,11 @@ async function initTurso() {
     insert: async (b) => {
       const r = await client.execute({
         sql: `INSERT INTO bookings (service_id, service_name, date, start_minutes, end_minutes,
-          name, phone, email, status, email_sent, created_at, notes, blocked)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)`,
+          name, phone, email, status, email_sent, created_at, notes, blocked, addons)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?)`,
         args: [b.serviceId, b.serviceName, b.date, b.startMinutes, b.endMinutes,
           b.name, b.phone, b.email, b.emailSent ? 1 : 0, new Date().toISOString(),
-          b.notes || '', b.blocked ? 1 : 0],
+          b.notes || '', b.blocked ? 1 : 0, JSON.stringify(b.addons || [])],
       });
       let id = (r.lastInsertRowid !== undefined && r.lastInsertRowid !== null)
         ? Number(r.lastInsertRowid) : null;
@@ -376,12 +546,13 @@ async function initTurso() {
       const map = {
         serviceId: 'service_id', serviceName: 'service_name', date: 'date',
         startMinutes: 'start_minutes', endMinutes: 'end_minutes',
-        name: 'name', phone: 'phone', email: 'email', notes: 'notes',
+        name: 'name', phone: 'phone', email: 'email', notes: 'notes', addons: 'addons',
+        paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name',
       };
       const cols = [];
       const args = [];
       for (const [key, col] of Object.entries(map)) {
-        if (f[key] !== undefined) { cols.push(`${col} = ?`); args.push(f[key]); }
+        if (f[key] !== undefined) { cols.push(`${col} = ?`); args.push(key === 'addons' ? JSON.stringify(f.addons || []) : key === 'paymentTill' ? (f.paymentTill ? 1 : 0) : f[key]); }
       }
       if (f.resetReminder) cols.push('reminder_sent = 0', 'reminder_3h_sent = 0', 'email_reminder_sent = 0');
       if (cols.length) {
@@ -489,7 +660,7 @@ function initJsonFallback() {
     list: () => [...rows].sort((a, b) => (a.date + a.startMinutes) - (b.date + b.startMinutes)),
     listOnDate: (date) => rows.filter((r) => r.date === date && r.status !== 'cancelled'),
     insert: (b) => {
-      const row = { id: (rows.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), ...b, status: 'confirmed', emailSent: !!b.emailSent, createdAt: new Date().toISOString(), notes: b.notes || '', blocked: !!b.blocked };
+      const row = { id: (rows.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), ...b, status: 'confirmed', emailSent: !!b.emailSent, createdAt: new Date().toISOString(), notes: b.notes || '', blocked: !!b.blocked, addons: parseStoredAddons(b.addons), paymentText: '', paymentCents: null, paymentTill: false, paymentMethod: '', paymentInteracName: '' };
       rows.push(row); flush(); return row;
     },
     confirm: (id) => {
@@ -512,7 +683,7 @@ function initJsonFallback() {
     update: (id, f) => {
       const row = rows.find((r) => r.id === Number(id));
       if (!row) return null;
-      for (const k of ['serviceId', 'serviceName', 'date', 'startMinutes', 'endMinutes', 'name', 'phone', 'email', 'notes']) {
+      for (const k of ['serviceId', 'serviceName', 'date', 'startMinutes', 'endMinutes', 'name', 'phone', 'email', 'notes', 'addons', 'paymentText', 'paymentCents', 'paymentTill', 'paymentMethod', 'paymentInteracName']) {
         if (f[k] !== undefined) row[k] = f[k];
       }
       if (f.resetReminder) { row.reminderSent = false; row.reminder3hSent = false; row.emailReminderSent = false; }
@@ -650,6 +821,12 @@ function norm(b) {
     status: b.status,
     notes: b.notes || '',
     blocked: !!(b.blocked ?? 0),
+    addons: parseStoredAddons(b.addons),
+    paymentText: b.payment_text ?? b.paymentText ?? '',
+    paymentCents: b.payment_cents ?? b.paymentCents ?? null,
+    paymentTill: !!(b.payment_till ?? b.paymentTill ?? 0),
+    paymentMethod: b.payment_method ?? b.paymentMethod ?? '',
+    paymentInteracName: b.payment_interac_name ?? b.paymentInteracName ?? '',
     emailSent: !!(b.email_sent ?? b.emailSent),
     reminderSent: !!(b.reminder_sent ?? b.reminderSent),
     emailReminderSent: !!(b.email_reminder_sent ?? b.emailReminderSent),
@@ -888,7 +1065,10 @@ async function availableSlots(service, dateStr, excludeId, ownerGrid = false) {
   const taken = await store.listOnDate(dateStr);
   const D = service.duration;
   const strictPublicGrid = !ownerGrid && !['d-tan', 'scrub', 'blocked'].includes(service.id);
-  const step = strictPublicGrid ? 45 : D;
+  // D is the TOTAL duration including extras. The non-strict step is
+  // the main service's own duration, so D Tan + Scrub keeps the old
+  // 15-minute starts and the dashboard stays flexible.
+  const step = strictPublicGrid ? 45 : (service.gridDuration || D);
   const allowSnug = !strictPublicGrid || D >= 45;
   const active = taken.filter((b) => !excludeId || String(b.id) !== String(excludeId));
 
@@ -1274,9 +1454,31 @@ function publicBooking(b) {
     name: b.name, phone: b.phone, email: b.email,
     status: b.status, emailSent: !!b.emailSent,
     notes: b.notes || '', blocked: !!b.blocked,
+    addons: parseStoredAddons(b.addons),
+    priceLabel: b.blocked ? '' : bookingServiceDisplay(b).priceLabel,
     reminderSent: !!b.reminderSent,
     emailReminderSent: !!b.emailReminderSent,
     createdAt: b.created_at || b.createdAt,
+  };
+}
+
+// Authenticated dashboard shape. Keep this separate from
+// publicBooking(): actual money entered by the owner must never be
+// present in a public booking response or any public API.
+function adminBooking(b) {
+  const paymentMethod = PAYMENT_METHODS.includes(b.paymentMethod) ? b.paymentMethod : '';
+  return {
+    ...publicBooking(b),
+    paymentText: b.paymentText || '',
+    paymentCents: b.paymentCents ?? null,
+    // paymentTill records Till in the amount text only;
+    // paymentTillEffective is the one deduction rule for totals.
+    paymentTill: !!b.paymentTill,
+    paymentMethod,
+    paymentInteracName: b.paymentInteracName || '',
+    paymentPending: paymentMethod === 'Pending',
+    // Interac name is memory only and deliberately not parsed here.
+    paymentTillEffective: !!b.paymentTill || paymentMethod === 'Till',
   };
 }
 
@@ -1301,18 +1503,23 @@ app.get('/api/info', (req, res) => res.json({
 app.get('/api/services', (req, res) => res.json(SERVICES));
 
 app.get('/api/slots', async (req, res) => {
-  const { date, serviceId, duration, excludeId } = req.query;
+  const { date, serviceId, duration, excludeId, addons } = req.query;
   // Blocking a time: the owner sets the length, so the slot grid is
-  // built for that duration instead of a service's.
+  // built for that duration instead of a service's. Blocked time has
+  // no customer and no extras.
   let service = null;
   if (duration !== undefined && duration !== '') {
+    if (hasAddonInput(addons)) return res.status(400).json({ error: 'Blocked time cannot have add-ons.' });
     const blockDuration = parseBlockDuration(duration);
     if (blockDuration === null) return res.status(400).json({ error: 'Duration must be 15–480 minutes, in 15-minute steps.' });
-    service = { id: 'blocked', name: 'Blocked', duration: blockDuration };
+    service = { id: 'blocked', name: 'Blocked', duration: blockDuration, addons: [] };
   } else {
-    service = SERVICES.find((s) => s.id === serviceId);
+    const main = SERVICES.find((s) => s.id === serviceId);
+    if (!main) return res.status(400).json({ error: 'Unknown service.' });
+    const addonIds = validateAddons(addons, main.id);
+    if (addonIds === null) return res.status(400).json({ error: 'Please choose valid add-ons.' });
+    service = combinedService(main, addonIds);
   }
-  if (!service) return res.status(400).json({ error: 'Unknown service.' });
   if (!isValidDate(date)) return res.status(400).json({ error: 'Date must be YYYY-MM-DD.' });
   if (date < todayInSalonTz()) return res.status(400).json({ error: 'Please pick today or a future date.' });
   if (weekdayOf(date) === CLOSED_WEEKDAY)
@@ -1325,11 +1532,14 @@ app.get('/api/slots', async (req, res) => {
   // token may also be saved.
   const token = req.query.token || req.headers['x-admin-token'];
   const ownerGrid = req.query.ownerGrid === '1' && (!ADMIN_TOKEN || token === ADMIN_TOKEN);
-  res.json({ date, closed: false, slots: await availableSlots(service, date, excludeId, ownerGrid) });
+  res.json({
+    date, closed: false, serviceName: service.name, priceLabel: service.priceLabel || '',
+    addons: service.addons || [], slots: await availableSlots(service, date, excludeId, ownerGrid),
+  });
 });
 
 app.post('/api/bookings', async (req, res) => {
-  const { serviceId, date, time, name, phone, email, notes, blocked, joinMembership, duration } = req.body || {};
+  const { serviceId, date, time, name, phone, email, notes, blocked, joinMembership, duration, addons } = req.body || {};
   // "Block this time (no customer)" — an owner-only action. The public
   // booking form must never be able to create a blocked slot, so a
   // blocked request needs the same valid admin token as the other
@@ -1340,8 +1550,15 @@ app.post('/api/bookings', async (req, res) => {
   // dashboard sends it on every request; the public form never does).
   // The owner books it for the client, so the client gets a text.
   const isDashboardBooking = !!ADMIN_TOKEN && (req.query.token || req.headers['x-admin-token']) === ADMIN_TOKEN;
-  const service = SERVICES.find((s) => s.id === serviceId);
-  if (!service && !isBlockedBooking) return res.status(400).json({ error: 'Please choose a service.' });
+  const mainService = SERVICES.find((s) => s.id === serviceId);
+  if (!mainService && !isBlockedBooking) return res.status(400).json({ error: 'Please choose a service.' });
+  if (isBlockedBooking && hasAddonInput(addons))
+    return res.status(400).json({ error: 'Blocked time cannot have add-ons.' });
+  const addonIds = isBlockedBooking ? [] : validateAddons(addons, mainService.id);
+  if (addonIds === null) return res.status(400).json({ error: 'Please choose valid add-ons.' });
+  // Effective combo for duration, price and every message. Its id is
+  // still the main serviceId, so membership counting is unchanged.
+  const service = isBlockedBooking ? null : combinedService(mainService, addonIds);
   // A blocked slot has no service — the owner sets how long to block
   // (default 30 min). A regular booking's length is its service's.
   let blockDuration = 30;
@@ -1389,13 +1606,16 @@ app.post('/api/bookings', async (req, res) => {
   // One booking per phone number per day, same service only
   // (owner's rule, 2026-11-17; exception 2026-11-18): the same number
   // cannot book the SAME service twice on the same day, but a second
-  // booking for a DIFFERENT service (e.g. D Tan or Scrub after a
-  // haircut) is allowed. Cancelled bookings don't block (listOnDate
-  // excludes them), and blocked slots have no customer, so they never match.
+  // booking for a DIFFERENT service is allowed. Extras count too, so
+  // D Tan cannot be duplicated as an extra and then booked again on
+  // its own. Cancelled bookings don't block (listOnDate excludes
+  // them), and blocked slots have no customer, so they never match.
   if (!isBlockedBooking) {
+    const selectedIds = new Set([service.id, ...addonIds]);
     const alreadyBooked = dayBookings.some(
-      (b) => b.serviceId !== 'blocked' && b.serviceId === service.id &&
-        normalizePhone(b.phone) === normalizePhone(phone)
+      (b) => b.serviceId !== 'blocked' && !b.blocked &&
+        normalizePhone(b.phone) === normalizePhone(phone) &&
+        [b.serviceId, ...parseStoredAddons(b.addons)].some((id) => selectedIds.has(id))
     );
     if (alreadyBooked) return res.status(400).json({ error: 'This phone number already has an appointment on this day. To change or cancel, please call 6725882101.' });
   }
@@ -1408,6 +1628,7 @@ app.post('/api/bookings', async (req, res) => {
     emailSent: false,
     notes: cleanNotes,
     blocked: isBlockedBooking,
+    addons: addonIds,
   });
   const saved = publicBooking(row);
   // A blocked slot is not a customer booking: no confirmation email,
@@ -1479,20 +1700,64 @@ app.post('/api/bookings', async (req, res) => {
 });
 
 app.get('/api/bookings', requireAdmin, async (req, res) => {
-  res.json((await store.list()).map(publicBooking));
+  res.json((await store.list()).map(adminBooking));
 });
 
 app.post('/api/bookings/:id/confirm', requireAdmin, async (req, res) => {
   const row = await store.confirm(req.params.id);
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
-  res.json(publicBooking(row));
+  res.json(adminBooking(row));
 });
 
 // Mark a booking completed. Completed bookings still block their slot.
 app.post('/api/bookings/:id/complete', requireAdmin, async (req, res) => {
   const row = await store.complete(req.params.id);
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
-  res.json(publicBooking(row));
+  res.json(adminBooking(row));
+});
+
+// Save the actual money for one appointment (dashboard only). This is
+// deliberately a separate admin endpoint: it validates the owner's
+// text on the server, updates payment fields only, and sends no email
+// or SMS. A blank sent field clears only that field. Blocked/cancelled rows have no
+// payment field and cannot be given one.
+app.post('/api/bookings/:id/payment', requireAdmin, async (req, res) => {
+  const all = await store.list();
+  const existing = all.find((b) => String(b.id) === String(req.params.id));
+  if (!existing) return res.status(404).json({ error: 'Booking not found.' });
+  if (existing.blocked || existing.status === 'cancelled')
+    return res.status(400).json({ error: 'This appointment cannot have a payment.' });
+  const body = req.body || {};
+  const hasAmount = Object.prototype.hasOwnProperty.call(body, 'paymentText');
+  const hasMethod = Object.prototype.hasOwnProperty.call(body, 'paymentMethod');
+  const hasInteracName = Object.prototype.hasOwnProperty.call(body, 'paymentInteracName');
+  if (!hasAmount && !hasMethod && !hasInteracName)
+    return res.status(400).json({ error: 'Enter a payment amount, type, or Interac name.' });
+  // Partial update by design: only fields actually sent are written,
+  // so saving one control can never wipe another. In particular, an
+  // Interac name stays stored if the type is switched away and back.
+  const update = {};
+  if (hasAmount) {
+    const payment = parsePaymentInput(body.paymentText);
+    if (!payment)
+      return res.status(400).json({ error: 'Enter an amount like 45, $45.50, or 47.5 Till.' });
+    Object.assign(update, payment);
+  }
+  if (hasMethod) {
+    const paymentMethod = parsePaymentMethod(body.paymentMethod);
+    if (paymentMethod === null)
+      return res.status(400).json({ error: 'Choose Till, Cash, Koho, Scotia, Interac, or Pending.' });
+    update.paymentMethod = paymentMethod;
+  }
+  if (hasInteracName) {
+    const paymentInteracName = parsePaymentInteracName(body.paymentInteracName);
+    if (paymentInteracName === null)
+      return res.status(400).json({ error: `Interac name must be ${MAX_PAYMENT_INTERAC_NAME_LENGTH} characters or less.` });
+    update.paymentInteracName = paymentInteracName;
+  }
+  const row = await store.update(existing.id, update);
+  if (!row) return res.status(404).json({ error: 'Booking not found.' });
+  res.json(adminBooking(row));
 });
 
 // Cancel a booking. Cancelled bookings no longer block their slot
@@ -1504,16 +1769,15 @@ app.post('/api/bookings/:id/cancel', requireAdmin, async (req, res) => {
   const all = await store.list();
   const existing = all.find((b) => String(b.id) === String(req.params.id));
   if (!existing) return res.status(404).json({ error: 'Booking not found.' });
-  if (existing.status === 'cancelled') return res.json(publicBooking(existing));
+  if (existing.status === 'cancelled') return res.json(adminBooking(existing));
   const row = await store.cancel(req.params.id);
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
   let emailSent = false;
   if (!row.blocked && row.email) {
-    const service = SERVICES.find((s) => s.id === row.serviceId)
-      || { name: row.serviceName, priceLabel: '' };
+    const service = bookingServiceDisplay(row);
     emailSent = await sendCancelEmail(row, service);
   }
-  res.json({ ...publicBooking(row), cancelEmailSent: emailSent });
+  res.json({ ...adminBooking(row), cancelEmailSent: emailSent });
 });
 
 // Edit a booking (owner). Validates exactly like creation: service
@@ -1524,10 +1788,18 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
   const all = await store.list();
   const existing = all.find((b) => String(b.id) === String(req.params.id));
   if (!existing) return res.status(404).json({ error: 'Booking not found.' });
-  const { serviceId, date, time, name, phone, email, notes, duration } = req.body || {};
+  const { serviceId, date, time, name, phone, email, notes, duration, addons } = req.body || {};
   const isBlockedRow = !!existing.blocked;
-  const service = SERVICES.find((s) => s.id === (serviceId || existing.serviceId));
-  if (!service && !isBlockedRow) return res.status(400).json({ error: 'Please choose a service.' });
+  const mainService = SERVICES.find((s) => s.id === (serviceId || existing.serviceId));
+  if (!mainService && !isBlockedRow) return res.status(400).json({ error: 'Please choose a service.' });
+  if (isBlockedRow && hasAddonInput(addons))
+    return res.status(400).json({ error: 'Blocked time cannot have add-ons.' });
+  // No addons field means preserve what is stored — an edit must never
+  // silently drop an extra. The dashboard always sends its tick boxes.
+  const addonIds = isBlockedRow ? []
+    : validateAddons(addons === undefined ? parseStoredAddons(existing.addons) : addons, mainService.id);
+  if (addonIds === null) return res.status(400).json({ error: 'Please choose valid add-ons.' });
+  const service = isBlockedRow ? null : combinedService(mainService, addonIds);
   // A blocked slot has no service — its length is the duration the
   // owner sets (default: the length it already has).
   let blockDuration = (existing.endMinutes ?? 0) - (existing.startMinutes ?? 0);
@@ -1558,9 +1830,11 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
   const slotChanged = newDate !== existing.date || startMinutes !== existing.startMinutes;
   if (slotChanged && isPastSlot(newDate, startMinutes))
     return res.status(400).json({ error: 'That time has already passed. Please pick a later slot.' });
-  // Daily lunch break: a booking moved into 2:00–2:30 PM is rejected
+  // Daily lunch break: a booking moved into 2:00–2:30 PM is rejected,
+  // and so is adding an extra that makes the total run into lunch
   // (a notes-only edit of an existing slot is left alone).
-  if (slotChanged && overlapsLunch(startMinutes, startMinutes + apptDuration))
+  const durationChanged = apptDuration !== ((existing.endMinutes ?? 0) - (existing.startMinutes ?? 0));
+  if ((slotChanged || durationChanged) && overlapsLunch(startMinutes, startMinutes + apptDuration))
     return res.status(400).json({ error: 'The salon is on lunch break 2:00–2:30 PM. Please pick another slot.' });
   // A blocked slot has no customer — its name/phone/email stay empty.
   const newName = existing.blocked ? existing.name : (name ?? existing.name);
@@ -1580,11 +1854,14 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
   // (owner's rule, 2026-11-17; exception 2026-11-18): moving a booking
   // onto a day where the same number already has the SAME service is
   // rejected (excluding the booking itself); a different service on
-  // the same day is allowed.
+  // the same day is allowed. Main and extra IDs are compared as sets,
+  // so an extra cannot duplicate another booking either.
   if (!existing.blocked) {
+    const selectedIds = new Set([service.id, ...addonIds]);
     const sameDay = (await store.listOnDate(newDate)).some((b) =>
-      String(b.id) !== String(existing.id) && b.serviceId !== 'blocked' &&
-      b.serviceId === service.id && normalizePhone(b.phone) === normalizePhone(newPhone));
+      String(b.id) !== String(existing.id) && b.serviceId !== 'blocked' && !b.blocked &&
+      normalizePhone(b.phone) === normalizePhone(newPhone) &&
+      [b.serviceId, ...parseStoredAddons(b.addons)].some((id) => selectedIds.has(id)));
     if (sameDay) return res.status(400).json({ error: 'This phone number already has an appointment on this day. To change or cancel, please call 6725882101.' });
   }
   const row = await store.update(existing.id, {
@@ -1593,6 +1870,7 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
     name: String(newName || '').trim(), phone: String(newPhone || '').trim(),
     email: String(newEmail || '').trim().toLowerCase(),
     notes: notes !== undefined ? String(notes).trim().slice(0, 500) : existing.notes,
+    addons: addonIds,
     resetReminder: newDate !== existing.date,
   });
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
@@ -1605,8 +1883,8 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
     emailAttempted = true;
     emailSent = await sendRescheduleEmail(row, service, existing.date, existing.startMinutes);
   }
-  if (emailAttempted) return res.json({ ...publicBooking(row), rescheduleEmailSent: emailSent });
-  res.json(publicBooking(row));
+  if (emailAttempted) return res.json({ ...adminBooking(row), rescheduleEmailSent: emailSent });
+  res.json(adminBooking(row));
 });
 
 // Reminder texts — 3-hours-before only (the 1-day-before reminder was
@@ -1633,7 +1911,7 @@ app.post('/api/reminders/send-due', requireAdmin, async (req, res) => {
     if (b.blocked) { skipped3h++; continue; }
     const smsTo = normalizeSmsPhone(b.phone);
     if (!smsTo) { console.error('3h reminder skipped: unusable phone for booking', b.id, JSON.stringify(b.phone)); skipped3h++; continue; }
-    const body = `Hi ${firstNameOf(b.name)}, your appointment at ${SALON_NAME} is today:\n📅 Date: ${formatDate(b.date)}\n⏰ Time: ${minutesToTime(b.startMinutes)}\nService: ${b.serviceName}\nSee you soon! To change or cancel call (672) 588-2101. Please do not reply to this text.\npxcutzz.com`;
+    const body = `Hi ${firstNameOf(b.name)}, your appointment at ${SALON_NAME} is today:\n📅 Date: ${formatDate(b.date)}\n⏰ Time: ${minutesToTime(b.startMinutes)}\nService: ${bookingServiceDisplay(b).name}\nSee you soon! To change or cancel call (672) 588-2101. Please do not reply to this text.\npxcutzz.com`;
     const ok = await sendSms(smsTo, body);
     if (ok) { await store.markReminder3hSent(b.id); sent3h++; }
     else failed3h++;
@@ -1658,8 +1936,7 @@ app.post('/api/reminders/send-due-email', requireAdmin, async (req, res) => {
     && b.email && !b.emailReminderSent);
   for (const b of due) {
     if (!emailIsConfigured()) { skipped++; continue; }
-    const service = SERVICES.find((s) => s.id === b.serviceId)
-      || { name: b.serviceName, priceLabel: '' };
+    const service = bookingServiceDisplay(b);
     const ok = await sendReminderEmail(b, service);
     if (ok) { await store.markEmailReminderSent(b.id); sent++; }
     else failed++;

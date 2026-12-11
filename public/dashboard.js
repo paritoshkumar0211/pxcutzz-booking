@@ -816,7 +816,7 @@ async function loadAddSlots() {
     const qs = blocked
       ? `duration=${encodeURIComponent($('addDuration').value)}`
       : `serviceId=${encodeURIComponent($('addService').value)}`;
-    const data = await api(`/api/slots?date=${encodeURIComponent(state.selectedDate)}&${qs}`);
+    const data = await api(`/api/slots?date=${encodeURIComponent(state.selectedDate)}&${qs}&ownerGrid=1`);
     if (data.closed || data.slots.length === 0) {
       hint.textContent = data.message || 'No times available on that day.';
       state.addSelectedTime = null;
@@ -945,7 +945,7 @@ async function loadEditSlots() {
     // re-pick (the owner is moving it), so the grid must not treat it
     // as taken. This matters most when the service changes: without it
     // the old booking blocks every new-duration start that overlaps it.
-    const data = await api(`/api/slots?date=${encodeURIComponent(date)}&${qs}&excludeId=${encodeURIComponent(id)}`);
+    const data = await api(`/api/slots?date=${encodeURIComponent(date)}&${qs}&excludeId=${encodeURIComponent(id)}&ownerGrid=1`);
     hint.textContent = (data.closed || data.slots.length === 0) ? (data.message || 'No times available on that day.') : '';
     const times = data.slots.map((s) => s.time);
     // Safety net: keep the booking's current time selectable when the

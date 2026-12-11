@@ -1,6 +1,7 @@
 /* PXCUTZZ booking frontend — vanilla JS, no build step. */
 const $ = (id) => document.getElementById(id);
 const state = { services: [], service: null, date: null, slot: null, adminToken: localStorage.getItem('pxcutzz_admin_token') || '' };
+const CLIENT_DETAILS_KEY = 'pxcutzz_client_details';
 
 function showError(msg) {
   const el = $('stepError');
@@ -51,6 +52,34 @@ async function updateJoinVisibility() {
     row.classList.toggle('hidden', isMember);
     note.classList.toggle('hidden', isMember);
   } catch (_) { /* check failed — leave the option visible */ }
+}
+
+// Remember a client's details on their own phone/browser after a
+// successful website booking, so their name, phone and email are
+// already filled in next time. This stays in local browser storage:
+// the public site never asks the server for another client's details
+// by phone number, so nobody can uncover private info by guessing a
+// number. The fields remain editable if anything changes.
+function rememberClientDetails(details) {
+  try {
+    localStorage.setItem(CLIENT_DETAILS_KEY, JSON.stringify({
+      name: details.name || '',
+      phone: details.phone || '',
+      email: details.email || '',
+    }));
+  } catch (_) { /* private mode / storage unavailable — booking still works */ }
+}
+
+function restoreClientDetails() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(CLIENT_DETAILS_KEY) || 'null'); } catch (_) { return; }
+  if (!saved || typeof saved !== 'object') return;
+  [['nameInput', saved.name], ['phoneInput', saved.phone], ['emailInput', saved.email]].forEach(([id, value]) => {
+    if (typeof value === 'string') $(id).value = value;
+  });
+  // Force the membership yes/no check to run again for the restored
+  // number when the details step opens.
+  lastCheckedPhone = '';
 }
 
 async function api(path, opts = {}) {
@@ -172,18 +201,22 @@ async function submitBooking(ev) {
   const btn = $('submitBtn');
   btn.disabled = true; btn.textContent = 'Booking…';
   try {
+    const details = {
+      name: $('nameInput').value.trim(),
+      phone: $('phoneInput').value.trim(),
+      email: $('emailInput').value.trim(),
+    };
     const res = await api('/api/bookings', {
       method: 'POST',
       body: JSON.stringify({
         serviceId: state.service.id,
         date: state.date,
         time: state.slot.time,
-        name: $('nameInput').value.trim(),
-        phone: $('phoneInput').value.trim(),
-        email: $('emailInput').value.trim(),
+        ...details,
         joinMembership: $('joinMembershipInput').checked,
       }),
     });
+    rememberClientDetails(details);
     const b = res.booking;
     $('confirmationText').textContent =
       `${b.name}, your ${b.serviceName} is booked for ${b.date} at ${b.time} – ${b.endTime} at PXCUTZZ, 9385 120 St, Unit 102, Surrey, BC.`;
@@ -208,7 +241,7 @@ $('toTimeBtn').onclick = loadSlots;
 $('backToDayBtn').onclick = () => setStep(2);
 $('backToTimeBtn').onclick = () => setStep(3);
 $('bookingForm').addEventListener('submit', submitBooking);
-$('bookAnotherBtn').onclick = () => { $('bookingForm').reset(); setStep(1); };
+$('bookAnotherBtn').onclick = () => { $('bookingForm').reset(); restoreClientDetails(); setStep(1); };
 $('dateInput').addEventListener('change', () => {
   const input = $('dateInput');
   // Tuesdays are closed: the native date picker cannot grey them
@@ -222,4 +255,5 @@ $('phoneInput').addEventListener('input', () => {
   memberCheckTimer = setTimeout(updateJoinVisibility, 500);
 });
 
+restoreClientDetails();
 loadServices();

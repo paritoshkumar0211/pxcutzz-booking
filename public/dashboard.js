@@ -326,6 +326,55 @@ function showSameNameWarning(el, name, phone) {
     + '. Check the number before saving — the system tells people apart by number only.';
   el.classList.remove('hidden');
 }
+// Returning-client autofill for the owner's Add booking form. The
+// dashboard already has the private bookings/members lists loaded, so
+// as soon as a full known phone number is entered, that client's name
+// and email appear right away instead of being typed again. Matching
+// is by phone number only, never by name. A field the owner typed or
+// edited himself is left alone; only blank or previously auto-filled
+// fields are changed, and auto-filled details clear if the number is
+// changed to an unknown one.
+const PLACEHOLDER_EMAIL = 'no-email@pxcutzz.local';
+function knownClientByPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!(digits.length === 10 || (digits.length === 11 && digits.startsWith('1')))) return null;
+  const num = digits.slice(-10);
+  const bookings = (state.bookings || [])
+    .filter((b) => !b.blocked && normalizePhone(b.phone) === num && b.name)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      || Number(b.id || 0) - Number(a.id || 0));
+  const member = (state.members || []).find((m) => normalizePhone(m.phone) === num);
+  if (!bookings.length && !member) return null;
+  const bookingWithEmail = bookings.find((b) => b.email && b.email !== PLACEHOLDER_EMAIL);
+  const memberEmail = member && member.email !== PLACEHOLDER_EMAIL ? member.email : '';
+  return {
+    // A member's dashboard name is the owner's own version, so prefer
+    // it; otherwise use the name from the client's latest booking.
+    name: (member && member.name) || (bookings[0] && bookings[0].name) || '',
+    email: (bookingWithEmail && bookingWithEmail.email) || memberEmail || '',
+  };
+}
+function setAutofilledField(el, value) {
+  if (el.value && el.dataset.pxcutzzAutofill !== el.value) return;
+  el.value = value || '';
+  if (value) el.dataset.pxcutzzAutofill = value;
+  else delete el.dataset.pxcutzzAutofill;
+}
+function clearAutofilledField(el) {
+  if (el.dataset.pxcutzzAutofill && el.dataset.pxcutzzAutofill === el.value) el.value = '';
+  delete el.dataset.pxcutzzAutofill;
+}
+function autofillAddClient() {
+  if ($('addBlock').checked) return;
+  const client = knownClientByPhone($('addPhone').value);
+  if (!client) {
+    clearAutofilledField($('addName'));
+    clearAutofilledField($('addEmail'));
+    return;
+  }
+  setAutofilledField($('addName'), client.name);
+  setAutofilledField($('addEmail'), client.email);
+}
 // Is this booking one of the member's 3 membership haircuts? It counts
 // when the client is an active member, the service is a haircut, the
 // date is inside the membership month, and the booking is among the
@@ -1032,7 +1081,7 @@ const warnAdd = () => showSameNameWarning($('addNameWarn'), $('addName').value, 
 const warnEdit = () => showSameNameWarning($('editNameWarn'), $('editName').value, $('editPhone').value);
 const warnMember = () => showSameNameWarning($('addMemberNameWarn'), $('addMemberName').value, $('addMemberPhone').value);
 $('addName').addEventListener('input', warnAdd);
-$('addPhone').addEventListener('input', warnAdd);
+$('addPhone').addEventListener('input', () => { autofillAddClient(); warnAdd(); });
 $('editName').addEventListener('input', warnEdit);
 $('editPhone').addEventListener('input', warnEdit);
 $('addMemberName').addEventListener('input', warnMember);

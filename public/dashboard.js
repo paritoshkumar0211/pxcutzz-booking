@@ -15,8 +15,8 @@ const state = {
   selectedDate: null, // YYYY-MM-DD
   addSelectedTime: null, // time string picked in the Add slot grid
   editSelectedTime: null, // time string picked in the Edit slot grid
-  addAddons: [], // ticked D Tan/Scrub extras in the Add form
-  editAddons: [], // ticked D Tan/Scrub extras in the Edit form
+  addAddons: [], // ticked D Tan/Scrub/Men's Facial extras in the Add form
+  editAddons: [], // ticked D Tan/Scrub/Men's Facial extras in the Edit form
 };
 
 function vancouverToday() {
@@ -161,12 +161,13 @@ async function autoRefreshTick() {
   try { await loadAll(); } finally { refreshInFlight = false; }
 }
 
-// Optional D Tan / Scrub extras (owner's 2026-12-11 decision), the
+// Optional D Tan / Scrub / Men's Facial Treatments extras (owner's
+// 2026-12-11 decisions), the
 // same tick boxes as the public site. The main serviceId stays the
 // booking's serviceId, so a Haircut & Beard + D Tan row still counts
 // as one membership haircut. The owner sees the total price and the
 // actual total minutes here; clients never see durations.
-const ADDON_SERVICE_IDS = ['d-tan', 'scrub'];
+const ADDON_SERVICE_IDS = ['d-tan', 'scrub', 'mens-facial'];
 function addonKey(prefix) { return prefix === 'add' ? 'addAddons' : 'editAddons'; }
 function dashboardCombo(prefix) {
   const main = state.services.find((s) => s.id === $(`${prefix}Service`).value);
@@ -177,9 +178,12 @@ function dashboardCombo(prefix) {
   return {
     main,
     name: [main.name, ...extras.map((s) => s.name)].join(' + '),
-    priceLabel: String(main.priceLabel || '').startsWith('from ') ? `from $${price}` : `$${price}`,
+    priceLabel: [main, ...extras].some((s) => String(s.priceLabel || '').startsWith('from ')) ? `from $${price}` : `$${price}`,
     duration: main.duration + extras.reduce((sum, s) => sum + s.duration, 0),
   };
+}
+function addonPriceLabel(extra) {
+  return String(extra.priceLabel || '').startsWith('from ') ? `from +$${extra.price}` : `+${extra.priceLabel}`;
 }
 function updateAddonTotal(prefix) {
   const combo = dashboardCombo(prefix);
@@ -209,7 +213,7 @@ function renderAddonOptions(prefix) {
       if (prefix === 'add') loadAddSlots(); else loadEditSlots();
     });
     label.appendChild(input);
-    label.appendChild(document.createTextNode(`Add ${extra.name} — +${extra.priceLabel} (${extra.duration} min)`));
+    label.appendChild(document.createTextNode(`Add ${extra.name} — ${addonPriceLabel(extra)} (${extra.duration} min)`));
     box.appendChild(label);
   });
   updateAddonTotal(prefix);

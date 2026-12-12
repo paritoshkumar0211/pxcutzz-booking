@@ -10,6 +10,7 @@ const state = {
   bookings: [],
   members: [],
   blocked: new Set(),
+  dayPaymentAdjustments: {}, // date -> adjustmentUnits (ten-thousandths)
   viewYear: 0,
   viewMonth: 0,
   selectedDate: null, // YYYY-MM-DD
@@ -121,16 +122,27 @@ function unlockDashboard() {
 async function loadAll() {
   showError('');
   try {
-    const [services, bookings, blocked, members] = await Promise.all([
+    const [services, bookings, blocked, members, adjustments] = await Promise.all([
       api('/api/services'),
       api('/api/bookings'),
       api('/api/blocked-days'),
       api('/api/members'),
+      // Mixed-deploy tolerance: an older server without this endpoint
+      // must not break the whole dashboard. Null keeps whatever
+      // adjustments are already loaded (empty on first load).
+      api('/api/day-payment-adjustments').catch(() => null),
     ]);
     state.services = services;
     state.bookings = bookings;
     state.members = members;
     state.blocked = new Set(blocked.dates || []);
+    if (adjustments && adjustments.adjustments && typeof adjustments.adjustments === 'object') {
+      const clean = {};
+      for (const [date, units] of Object.entries(adjustments.adjustments)) {
+        if (Number.isInteger(units) && units !== 0) clean[date] = units;
+      }
+      state.dayPaymentAdjustments = clean;
+    }
     $('dashContent').classList.remove('hidden');
     $('dashTokenRow').classList.add('hidden');
     fillServiceSelect();
@@ -147,7 +159,7 @@ async function loadAll() {
 // owner never has to refresh the page to see a new online booking.
 // Skipped while the Add or Edit booking form is open (a reload would
 // reset the service picker and its slot grid mid-edit), while a
-// payment amount, type dropdown, or Interac name is focused, dirty,
+// payment amount, type dropdown, Interac name, or Day-total edit is focused, dirty,
 // invalid, queued, or saving (a reload must never wipe money being typed), before unlock, and while a refresh
 // is already in flight.
 const AUTO_REFRESH_MS = 30000;
@@ -483,8 +495,8 @@ function membershipHaircutNumber(b) {
 }
 
 // Dashboard-only actual payments (owner's 2026-12-11 request). Each
-// client row gets an amount blank and a payment-type dropdown under
-// its time, in his exact order: Till, Cash, Koho, Scotia, Interac,
+// client row gets an amount blank and a payment-type dropdown in its
+// own Payment column at the right end, in his exact order: Till, Cash, Koho, Scotia, Interac,
 // Pending. Interac alone shows an editable name blank; the stored
 // name is kept if he switches away and back, and never affects money.
 // Till means machine/card, so only 95% counts, once: 47.5 Till is
@@ -496,9 +508,18 @@ function membershipHaircutNumber(b) {
 // x 95), never with floating-point and never by rounding a Till
 // payment to cents first.
 const PAYMENT_METHODS = ['Till', 'Cash', 'Koho', 'Scotia', 'Interac', 'Pending'];
+// Owner-edited Day total: he types the FINAL total he wants for the
+// selected date (e.g. after subtracting a product's actual cost);
+// only the difference from the calculated appointment-payment total
+// is stored, per date, in ten-thousandths. Later payment changes
+// therefore keep the same adjustment instead of leaving a stale
+// edited total. No explanatory paragraph — just Edit/Reset.
+const MAX_DAY_TOTAL_UNITS = 100000 * 10000;
+let dayTotalEdit = null; // { date, value, saving, error }
+let dayTotalReset = null; // { date, saving, error }
 function paymentInputBusy() {
-  return !!document.querySelector(
-    '.payment-input:focus, .payment-input[data-dirty="1"], .payment-input[data-saving="1"]');
+  return !!dayTotalEdit || !!dayTotalReset || !!document.querySelector(
+    '.payment-input:focus, .payment-input[data-dirty="1"], .payment-input[data-saving="1"], .day-total-edit-input:focus');
 }
 function calculateDayPayments(rows) {
   const clients = (rows || []).filter((b) => !b.blocked && b.status !== 'cancelled');
@@ -533,12 +554,35 @@ function calculateDayPayments(rows) {
   };
 }
 function formatPaymentUnits(units) {
-  const dollars = Math.floor(units / 10000);
-  let fraction = String(units % 10000).padStart(4, '0');
+  const sign = units < 0 ? '-' : '';
+  const abs = Math.abs(units);
+  const dollars = Math.floor(abs / 10000);
+  let fraction = String(abs % 10000).padStart(4, '0');
   // Keep normal cents, plus any exact third/fourth decimal from the
   // 5% Till deduction: $45.00, $45.125, $45.1345.
   while (fraction.length > 2 && fraction.endsWith('0')) fraction = fraction.slice(0, -1);
-  return `$${dollars}.${fraction}`;
+  return `${sign}$${dollars}.${fraction}`;
+}
+function formatSignedPaymentUnits(units) {
+  return units > 0 ? `+${formatPaymentUnits(units)}` : formatPaymentUnits(units);
+}
+function paymentUnitsToInputValue(units) {
+  return formatPaymentUnits(units).replace('$', '');
+}
+// Final Day total typed by the owner: optional $, optional minus
+// (either side of the $), digits, up to 4 decimal places — Till
+// totals can carry 4. Returns integer ten-thousandths, or null.
+function parseDayTotalInput(input) {
+  if (typeof input !== 'string') return null;
+  const m = /^\s*(-)?\s*\$?\s*(-)?(\d+)(?:\.(\d{1,4}))?\s*$/.exec(input);
+  if (!m || (m[1] && m[2])) return null;
+  const units = Number(m[3]) * 10000 + Number(String(m[4] || '').padEnd(4, '0') || 0);
+  if (!Number.isSafeInteger(units) || units > MAX_DAY_TOTAL_UNITS) return null;
+  return (m[1] || m[2]) ? -units : units;
+}
+function dayPaymentAdjustmentFor(date) {
+  const units = state.dayPaymentAdjustments[date];
+  return Number.isInteger(units) ? units : 0;
 }
 function formatPendingPaymentLine(totals) {
   if (!totals.pending) return '';
@@ -552,27 +596,176 @@ function formatPendingPaymentLine(totals) {
   const missing = totals.pending - totals.pendingWithAmount;
   return `${label} · ${amount}${missing ? ` · ${missing} with no amount` : ''}`;
 }
-function renderPaymentTotal() {
+async function saveDayTotalEdit() {
+  if (!dayTotalEdit || dayTotalEdit.saving) return;
+  const date = dayTotalEdit.date;
+  const finalUnits = parseDayTotalInput(dayTotalEdit.value);
+  if (finalUnits === null) {
+    dayTotalEdit.error = 'Enter a total like 242.25';
+    renderPaymentTotal(true);
+    const input = document.querySelector('.day-total-edit-input');
+    if (input) { input.focus(); input.select(); }
+    return;
+  }
+  const calculatedUnits = calculateDayPayments(
+    state.bookings.filter((b) => b.date === date)).totalUnits;
+  const adjustmentUnits = finalUnits - calculatedUnits;
+  if (Math.abs(adjustmentUnits) > MAX_DAY_TOTAL_UNITS) {
+    dayTotalEdit.error = 'Enter a valid day total.';
+    renderPaymentTotal(true);
+    return;
+  }
+  dayTotalEdit.saving = true;
+  dayTotalEdit.error = '';
+  renderPaymentTotal(true);
+  try {
+    const saved = await api('/api/day-payment-adjustments', {
+      method: 'POST', body: JSON.stringify({ date, adjustmentUnits }),
+    });
+    if (saved.adjustmentUnits) state.dayPaymentAdjustments[date] = saved.adjustmentUnits;
+    else delete state.dayPaymentAdjustments[date];
+    if (dayTotalEdit && dayTotalEdit.date === date) dayTotalEdit = null;
+  } catch (e) {
+    // Keep the edit open with his value so nothing typed is lost.
+    if (dayTotalEdit && dayTotalEdit.date === date) {
+      dayTotalEdit.saving = false;
+      dayTotalEdit.error = e.message;
+    }
+  }
+  renderPaymentTotal(true);
+  const input = document.querySelector('.day-total-edit-input');
+  if (input && dayTotalEdit && dayTotalEdit.error) { input.focus(); input.select(); }
+}
+async function resetDayTotalAdjustment(date) {
+  if (dayTotalReset && dayTotalReset.saving) return;
+  dayTotalReset = { date, saving: true, error: '' };
+  renderPaymentTotal(true);
+  try {
+    await api('/api/day-payment-adjustments', {
+      method: 'POST', body: JSON.stringify({ date, adjustmentUnits: 0 }),
+    });
+    delete state.dayPaymentAdjustments[date];
+    dayTotalReset = null;
+  } catch (e) {
+    dayTotalReset = { date, saving: false, error: e.message };
+  }
+  renderPaymentTotal(true);
+}
+function renderPaymentTotal(force) {
   const box = $('dayPaymentTotal');
   if (!box) return;
+  // An edit belongs to one date only: changing the selected day
+  // abandons an unsaved edit instead of applying it to the wrong day.
+  if (dayTotalEdit && !dayTotalEdit.saving && dayTotalEdit.date !== state.selectedDate) dayTotalEdit = null;
+  if (dayTotalReset && !dayTotalReset.saving && dayTotalReset.date !== state.selectedDate) dayTotalReset = null;
+  const editingHere = dayTotalEdit && dayTotalEdit.date === state.selectedDate;
+  // Never rebuild the box under his fingers while he is editing this
+  // date (auto-refresh is already paused; a queued payment save
+  // finishing must not wipe the input either).
+  if (editingHere && !force && box.querySelector('.day-total-edit-input')) return;
   const totals = calculateDayPayments(state.bookings.filter((b) => b.date === state.selectedDate));
-  box.classList.toggle('hidden', totals.appointments === 0);
+  const adjustmentUnits = dayPaymentAdjustmentFor(state.selectedDate);
+  const finalUnits = totals.totalUnits + adjustmentUnits;
+  const show = totals.appointments > 0 || adjustmentUnits !== 0 || editingHere;
+  box.classList.toggle('hidden', !show);
   box.innerHTML = '';
-  if (!totals.appointments) return;
+  if (!show) return;
+  const header = document.createElement('div');
+  header.className = 'payment-total-header';
   const main = document.createElement('div');
   main.className = 'payment-day-total';
-  main.textContent = `Day total: ${formatPaymentUnits(totals.totalUnits)}`;
+  main.textContent = `Day total: ${formatPaymentUnits(finalUnits)}`;
+  header.appendChild(main);
+  if (!editingHere) {
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'row-action payment-total-edit-btn';
+    editBtn.textContent = 'Edit';
+    editBtn.disabled = !!((dayTotalReset && dayTotalReset.saving) || (dayTotalEdit && dayTotalEdit.saving));
+    editBtn.onclick = () => {
+      dayTotalReset = null;
+      dayTotalEdit = {
+        date: state.selectedDate,
+        value: paymentUnitsToInputValue(finalUnits),
+        saving: false, error: '',
+      };
+      renderPaymentTotal(true);
+      const input = document.querySelector('.day-total-edit-input');
+      if (input) { input.focus(); input.select(); }
+    };
+    header.appendChild(editBtn);
+    if (adjustmentUnits !== 0) {
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'row-action payment-total-reset-btn';
+      resetBtn.textContent = dayTotalReset && dayTotalReset.saving ? 'Resetting…' : 'Reset';
+      resetBtn.disabled = !!((dayTotalReset && dayTotalReset.saving) || (dayTotalEdit && dayTotalEdit.saving));
+      resetBtn.onclick = () => resetDayTotalAdjustment(state.selectedDate);
+      header.appendChild(resetBtn);
+    }
+  }
+  box.appendChild(header);
+  if (editingHere) {
+    const row = document.createElement('div');
+    row.className = 'payment-total-edit-row';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.autocomplete = 'off';
+    input.className = 'day-total-edit-input';
+    input.value = dayTotalEdit.value;
+    input.disabled = dayTotalEdit.saving;
+    input.setAttribute('aria-label', 'Day total');
+    input.addEventListener('input', () => { dayTotalEdit.value = input.value; });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); saveDayTotalEdit(); }
+      if (e.key === 'Escape' && !dayTotalEdit.saving) { dayTotalEdit = null; renderPaymentTotal(true); }
+    });
+    row.appendChild(input);
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'row-action payment-total-save-btn';
+    saveBtn.textContent = dayTotalEdit.saving ? 'Saving…' : 'Save';
+    saveBtn.disabled = dayTotalEdit.saving;
+    saveBtn.onclick = saveDayTotalEdit;
+    row.appendChild(saveBtn);
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'row-action payment-total-cancel-btn';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.disabled = dayTotalEdit.saving;
+    cancelBtn.onclick = () => { dayTotalEdit = null; renderPaymentTotal(true); };
+    row.appendChild(cancelBtn);
+    box.appendChild(row);
+    if (dayTotalEdit.error) {
+      const err = document.createElement('div');
+      err.className = 'payment-feedback error payment-total-error';
+      err.textContent = dayTotalEdit.error;
+      box.appendChild(err);
+    }
+  }
   const detail = document.createElement('div');
   detail.className = 'payment-total-detail';
   detail.textContent = `Cash/other: ${formatPaymentUnits(totals.cashUnits)} · Till after 5%: ${formatPaymentUnits(totals.tillUnits)} · Amounts filled: ${totals.filled} of ${totals.appointments}`;
-  box.appendChild(main);
   box.appendChild(detail);
+  if (adjustmentUnits !== 0) {
+    const adj = document.createElement('div');
+    adj.className = 'payment-total-detail payment-adjustment-detail';
+    adj.textContent = `Calculated: ${formatPaymentUnits(totals.totalUnits)} · Adjustment: ${formatSignedPaymentUnits(adjustmentUnits)}`;
+    box.appendChild(adj);
+  }
   const pendingLine = formatPendingPaymentLine(totals);
   if (pendingLine) {
     const pending = document.createElement('div');
     pending.className = 'payment-total-detail payment-pending-detail';
     pending.textContent = pendingLine;
     box.appendChild(pending);
+  }
+  if (dayTotalReset && dayTotalReset.date === state.selectedDate && dayTotalReset.error) {
+    const err = document.createElement('div');
+    err.className = 'payment-feedback error payment-total-error';
+    err.textContent = dayTotalReset.error;
+    box.appendChild(err);
   }
 }
 function createPaymentField(b) {

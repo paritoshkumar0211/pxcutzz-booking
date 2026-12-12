@@ -165,6 +165,17 @@ function bookingServiceDisplay(booking) {
 // deduction, never two. Payment fields are deliberately absent from
 // publicBooking() below; only adminBooking() may expose them.
 const MAX_PAYMENT_CENTS = 10000 * 100;
+// Owner-edited Day total: he enters the final total he wants (for
+// example after subtracting a product's actual cost from a day that
+// includes a product sale). Only the difference from the calculated
+// appointment-payment total is stored, in integer ten-thousandths of
+// a dollar, so later payment changes keep the same adjustment.
+// Dashboard/admin only; never part of any public response.
+const MAX_DAY_PAYMENT_ADJUSTMENT_UNITS = 100000 * 10000;
+function parseDayPaymentAdjustmentUnits(input) {
+  return Number.isInteger(input) && Math.abs(input) <= MAX_DAY_PAYMENT_ADJUSTMENT_UNITS
+    ? input : null;
+}
 function parsePaymentInput(input) {
   if (typeof input !== 'string') return null;
   const text = input.trim().replace(/\s+/g, ' ');
@@ -228,6 +239,11 @@ function initSqlite() {
   )`);
   db.exec(`CREATE TABLE IF NOT EXISTS blocked_days (
     date TEXT PRIMARY KEY
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS day_payment_adjustments (
+    date TEXT PRIMARY KEY,
+    adjustment_units INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
   )`);
   db.exec(`CREATE TABLE IF NOT EXISTS members (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -305,6 +321,21 @@ function initSqlite() {
     isBlocked: (date) => !!db.prepare('SELECT 1 FROM blocked_days WHERE date = ?').get(date),
     block: (date) => { db.prepare('INSERT OR IGNORE INTO blocked_days (date) VALUES (?)').run(date); },
     unblock: (date) => { db.prepare('DELETE FROM blocked_days WHERE date = ?').run(date); },
+    listDayPaymentAdjustments: () => db.prepare(
+      'SELECT date, adjustment_units FROM day_payment_adjustments ORDER BY date').all()
+      .map((r) => ({ date: r.date, adjustmentUnits: Number(r.adjustment_units) })),
+    setDayPaymentAdjustment: (date, adjustmentUnits) => {
+      if (adjustmentUnits === 0) {
+        db.prepare('DELETE FROM day_payment_adjustments WHERE date = ?').run(date);
+      } else {
+        db.prepare(`INSERT INTO day_payment_adjustments (date, adjustment_units, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(date) DO UPDATE SET adjustment_units = excluded.adjustment_units,
+            updated_at = excluded.updated_at`)
+          .run(date, adjustmentUnits, new Date().toISOString());
+      }
+      return { date, adjustmentUnits };
+    },
     list: () => db.prepare('SELECT * FROM bookings ORDER BY date, start_minutes').all(),
     listOnDate: (date) =>
       db.prepare("SELECT * FROM bookings WHERE date = ? AND status != 'cancelled'").all(date),
@@ -441,6 +472,11 @@ async function initTurso() {
   await client.execute(`CREATE TABLE IF NOT EXISTS blocked_days (
     date TEXT PRIMARY KEY
   )`);
+  await client.execute(`CREATE TABLE IF NOT EXISTS day_payment_adjustments (
+    date TEXT PRIMARY KEY,
+    adjustment_units INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+  )`);
   await client.execute(`CREATE TABLE IF NOT EXISTS members (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -510,6 +546,23 @@ async function initTurso() {
     isBlocked: async (date) => rowsOf(await client.execute({ sql: 'SELECT 1 FROM blocked_days WHERE date = ?', args: [date] })).length > 0,
     block: async (date) => { await client.execute({ sql: 'INSERT OR IGNORE INTO blocked_days (date) VALUES (?)', args: [date] }); },
     unblock: async (date) => { await client.execute({ sql: 'DELETE FROM blocked_days WHERE date = ?', args: [date] }); },
+    listDayPaymentAdjustments: async () => rowsOf(await client.execute(
+      'SELECT date, adjustment_units FROM day_payment_adjustments ORDER BY date'))
+      .map((r) => ({ date: r.date, adjustmentUnits: Number(r.adjustment_units) })),
+    setDayPaymentAdjustment: async (date, adjustmentUnits) => {
+      if (adjustmentUnits === 0) {
+        await client.execute({ sql: 'DELETE FROM day_payment_adjustments WHERE date = ?', args: [date] });
+      } else {
+        await client.execute({
+          sql: `INSERT INTO day_payment_adjustments (date, adjustment_units, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(date) DO UPDATE SET adjustment_units = excluded.adjustment_units,
+              updated_at = excluded.updated_at`,
+          args: [date, adjustmentUnits, new Date().toISOString()],
+        });
+      }
+      return { date, adjustmentUnits };
+    },
     list: async () => rowsOf(await client.execute('SELECT * FROM bookings ORDER BY date, start_minutes')),
     listOnDate: async (date) =>
       rowsOf(await client.execute({ sql: "SELECT * FROM bookings WHERE date = ? AND status != 'cancelled'", args: [date] })),
@@ -657,12 +710,35 @@ function initJsonFallback() {
     if (!Array.isArray(members)) members = [];
   } catch (_) { members = []; }
   const flushMembers = () => { try { fs.writeFileSync(membersFile, JSON.stringify(members, null, 2)); } catch (_) { /* in-memory only */ } };
+  // Day-total adjustments — separate JSON file, same pattern.
+  const adjustmentsFile = path.join(DATA_DIR, 'day-payment-adjustments.json');
+  let dayPaymentAdjustments = [];
+  try {
+    if (fs.existsSync(adjustmentsFile)) dayPaymentAdjustments = JSON.parse(fs.readFileSync(adjustmentsFile, 'utf8'));
+    if (!Array.isArray(dayPaymentAdjustments)) dayPaymentAdjustments = [];
+  } catch (_) { dayPaymentAdjustments = []; }
+  dayPaymentAdjustments = dayPaymentAdjustments.filter((r) => r
+    && typeof r.date === 'string'
+    && Number.isInteger(r.adjustmentUnits) && r.adjustmentUnits !== 0
+    && Math.abs(r.adjustmentUnits) <= MAX_DAY_PAYMENT_ADJUSTMENT_UNITS);
+  const flushAdjustments = () => { try { fs.writeFileSync(adjustmentsFile, JSON.stringify(dayPaymentAdjustments, null, 2)); } catch (_) { /* in-memory only */ } };
   return {
     kind: 'json',
     listBlocked: () => [...blocked].sort(),
     isBlocked: (date) => blocked.includes(date),
     block: (date) => { if (!blocked.includes(date)) { blocked.push(date); blocked.sort(); flushBlocked(); } },
     unblock: (date) => { blocked = blocked.filter((d) => d !== date); flushBlocked(); },
+    listDayPaymentAdjustments: () => [...dayPaymentAdjustments]
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+      .map((r) => ({ date: r.date, adjustmentUnits: r.adjustmentUnits })),
+    setDayPaymentAdjustment: (date, adjustmentUnits) => {
+      dayPaymentAdjustments = dayPaymentAdjustments.filter((r) => r.date !== date);
+      if (adjustmentUnits !== 0) {
+        dayPaymentAdjustments.push({ date, adjustmentUnits, updatedAt: new Date().toISOString() });
+      }
+      flushAdjustments();
+      return { date, adjustmentUnits };
+    },
     list: () => [...rows].sort((a, b) => (a.date + a.startMinutes) - (b.date + b.startMinutes)),
     listOnDate: (date) => rows.filter((r) => r.date === date && r.status !== 'cancelled'),
     insert: (b) => {
@@ -796,6 +872,8 @@ async function initStore() {
     isBlocked: async (d) => await raw.isBlocked(d),
     block: async (d) => { await raw.block(d); },
     unblock: async (d) => { await raw.unblock(d); },
+    listDayPaymentAdjustments: async () => await raw.listDayPaymentAdjustments(),
+    setDayPaymentAdjustment: async (d, units) => await raw.setDayPaymentAdjustment(d, units),
     listMembers: async () => (await raw.listMembers()).map(normMember),
     // Find a member by phone, matching on the last 10 digits so
     // "+1 672-..." and "672-..." are the same person.
@@ -1764,6 +1842,30 @@ app.post('/api/bookings/:id/payment', requireAdmin, async (req, res) => {
   const row = await store.update(existing.id, update);
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
   res.json(adminBooking(row));
+});
+
+// Owner-edited Day total adjustments (dashboard only, admin-only).
+// The dashboard sends the difference between the final total the
+// owner wants and the calculated appointment-payment total, in
+// integer ten-thousandths of a dollar; 0 resets/deletes the date.
+app.get('/api/day-payment-adjustments', requireAdmin, async (req, res) => {
+  const adjustments = {};
+  for (const row of await store.listDayPaymentAdjustments()) {
+    if (row && typeof row.date === 'string' && Number.isInteger(row.adjustmentUnits)
+      && row.adjustmentUnits !== 0) adjustments[row.date] = row.adjustmentUnits;
+  }
+  res.json({ adjustments });
+});
+
+app.post('/api/day-payment-adjustments', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  if (!isValidDate(body.date))
+    return res.status(400).json({ error: 'Date must be YYYY-MM-DD.' });
+  const adjustmentUnits = parseDayPaymentAdjustmentUnits(body.adjustmentUnits);
+  if (adjustmentUnits === null)
+    return res.status(400).json({ error: 'Enter a valid day total.' });
+  const saved = await store.setDayPaymentAdjustment(body.date, adjustmentUnits);
+  res.json({ date: saved.date, adjustmentUnits: saved.adjustmentUnits });
 });
 
 // Cancel a booking. Cancelled bookings no longer block their slot

@@ -146,7 +146,6 @@ footer a { color:#e8ddc2; }
 .payment-total-detail { font-size:14px; font-weight:700; margin-top:3px; }
 .payment-pending-detail { color:#8a5a00; }
 .payment-method-select, .payment-interac-name-input { font-size:13px !important; font-weight:600; }
-.payment-hint { margin:8px 0 0; }
 #addBookingForm, #editBookingForm { margin-top:18px; background:#fbf6ea; border:1px solid var(--line); border-radius:12px; padding:18px; }
 #addBookingForm h3, #editBookingForm h3 { margin-top:0; }
 .alert.success { background:#f0fdf4; border:1px solid #bbf7d0; color:#166534; }

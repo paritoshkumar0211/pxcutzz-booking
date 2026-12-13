@@ -15,6 +15,7 @@ const state = {
   viewMonth: 0,
   selectedDate: null, // YYYY-MM-DD
   addSelectedTime: null, // time string picked in the Add slot grid
+  blockSelectedTime: null, // time string picked in the Block time grid
   editSelectedTime: null, // time string picked in the Edit slot grid
   addAddons: [], // ticked D Tan/Scrub/Men's Facial extras in the Add form
   editAddons: [], // ticked D Tan/Scrub/Men's Facial extras in the Edit form
@@ -167,6 +168,7 @@ let refreshInFlight = false;
 async function autoRefreshTick() {
   if (refreshInFlight || !state.adminToken) return;
   if (!$('addBookingForm').classList.contains('hidden')) return;
+  if (!$('blockPanel').classList.contains('hidden')) return;
   if (!$('editBookingForm').classList.contains('hidden')) return;
   if (paymentInputBusy()) return;
   refreshInFlight = true;
@@ -445,7 +447,6 @@ function clearAutofilledField(el) {
   delete el.dataset.pxcutzzAutofill;
 }
 function autofillAddClient() {
-  if ($('addBlock').checked) return;
   const client = knownClientByPhone($('addPhone').value);
   if (!client) {
     clearAutofilledField($('addName'));
@@ -935,13 +936,11 @@ function renderDayDetail() {
     upd.textContent = `Updated ${t} · refreshes itself`;
   }
 
-  const blockBtn = $('blockDayBtn');
-  if (isTuesday) {
-    blockBtn.classList.add('hidden');
-  } else {
-    blockBtn.classList.remove('hidden');
-    blockBtn.textContent = isBlocked ? 'Unblock day' : 'Block whole day';
-  }
+  const blockBtn = $('blockBtn');
+  blockBtn.classList.toggle('hidden', isTuesday);
+  blockBtn.textContent = 'Block';
+  $('blockWholeDayOption').textContent = isBlocked ? 'Unblock day' : 'Block whole day';
+  $('blockTimeOption').disabled = isBlocked;
   $('addBookingBtn').classList.toggle('hidden', isTuesday || isBlocked);
 
   // Daily lunch break row (2:00–2:30 PM, blocked every open day).
@@ -1251,11 +1250,107 @@ async function toggleBlockDay() {
       ? await api(`/api/blocked-days/${ds}`, { method: 'DELETE' })
       : await api('/api/blocked-days', { method: 'POST', body: JSON.stringify({ date: ds }) });
     state.blocked = new Set(res.dates || []);
-    hideAddForm();
+    hideBlockPanel();
     renderCalendar();
     renderDayDetail();
   } catch (e) {
     showError(e.message);
+  }
+}
+
+// Block panel: one "Block" button opens two options side by side —
+// Block time on the left, Block whole day on the right. Blocking a
+// time lives here only; the Add booking form is for customers.
+function hideBlockPanel() {
+  $('blockPanel').classList.add('hidden');
+  $('blockTimeForm').classList.add('hidden');
+  $('blockError').classList.add('hidden');
+  $('blockSuccess').classList.add('hidden');
+}
+function showBlockPanel() {
+  hideAddForm();
+  hideEditForm();
+  $('blockDateLabel').textContent = formatDay(state.selectedDate);
+  $('blockPanel').classList.remove('hidden');
+  $('blockTimeForm').classList.add('hidden');
+  $('blockError').classList.add('hidden');
+  $('blockSuccess').classList.add('hidden');
+  $('blockPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function showBlockTimeForm() {
+  $('blockDuration').value = '30';
+  $('blockNotes').value = '';
+  state.blockSelectedTime = null;
+  syncDurationQuickButtons('blockDuration');
+  $('blockTimeForm').classList.remove('hidden');
+  $('blockError').classList.add('hidden');
+  $('blockSuccess').classList.add('hidden');
+  loadBlockSlots();
+}
+async function loadBlockSlots() {
+  const hint = $('blockTimeHint');
+  const grid = $('blockSlotGrid');
+  grid.innerHTML = '';
+  hint.textContent = 'Loading times…';
+  try {
+    const data = await api(`/api/slots?date=${encodeURIComponent(state.selectedDate)}&duration=${encodeURIComponent($('blockDuration').value)}&ownerGrid=1`);
+    if (data.closed || data.slots.length === 0) {
+      hint.textContent = data.message || 'No times available on that day.';
+      state.blockSelectedTime = null;
+      return;
+    }
+    hint.textContent = '';
+    const times = data.slots.map((s) => s.time);
+    if (!times.includes(state.blockSelectedTime)) state.blockSelectedTime = null;
+    const pick = (t) => {
+      state.blockSelectedTime = t;
+      renderSlotGrid(grid, times, state.blockSelectedTime, pick);
+    };
+    renderSlotGrid(grid, times, state.blockSelectedTime, pick);
+  } catch (e) {
+    hint.textContent = e.message;
+  }
+}
+async function submitBlockTime(ev) {
+  ev.preventDefault();
+  const err = $('blockError');
+  const ok = $('blockSuccess');
+  err.classList.add('hidden');
+  ok.classList.add('hidden');
+  if (!state.blockSelectedTime) {
+    err.textContent = 'Please pick a time slot.';
+    err.classList.remove('hidden');
+    return;
+  }
+  const btn = $('blockSubmitBtn');
+  btn.disabled = true;
+  btn.textContent = 'Saving…';
+  try {
+    const res = await api('/api/bookings', {
+      method: 'POST',
+      body: JSON.stringify({
+        date: state.selectedDate,
+        time: state.blockSelectedTime,
+        name: '', phone: '', email: '',
+        notes: $('blockNotes').value.trim(),
+        blocked: true,
+        duration: Number($('blockDuration').value),
+      }),
+    });
+    const b = res.booking;
+    ok.textContent = `Blocked ${b.endMinutes - b.startMinutes} min on ${b.date} at ${b.time} — no customer, no confirmation sent.`;
+    ok.classList.remove('hidden');
+    state.blockSelectedTime = null;
+    state.bookings = await api('/api/bookings');
+    renderCalendar();
+    renderDayDetail();
+    loadBlockSlots();
+  } catch (e) {
+    err.textContent = e.message;
+    err.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Block this time';
   }
 }
 
@@ -1300,37 +1395,13 @@ function syncDurationQuickButtons(inputId) {
   });
 }
 
-// "Block this time (no customer)": customer fields don't apply —
-// disable and grey them out, and the submit button says what it does.
-// Blocking needs a length, not a service — show the duration field
-// and hide the service picker.
-function syncBlockFields() {
-  const blocked = $('addBlock').checked;
-  [$('addName'), $('addPhone'), $('addEmail')].forEach((el) => {
-    el.disabled = blocked;
-    if (blocked) el.value = '';
-  });
-  $('addName').required = !blocked;
-  $('addPhone').required = !blocked;
-  $('addSubmitBtn').textContent = blocked ? 'Block this time' : 'Save booking';
-  $('addDurationRow').classList.toggle('hidden', !blocked);
-  syncDurationQuickButtons('addDuration');
-  $('addServiceRow').classList.toggle('hidden', blocked);
-  $('addAddonRow').classList.toggle('hidden', blocked);
-}
-
 async function loadAddSlots() {
-  const blocked = $('addBlock').checked;
   const hint = $('addTimeHint');
   const grid = $('addSlotGrid');
   grid.innerHTML = '';
   hint.textContent = 'Loading times…';
   try {
-    // Blocking a time: the slot grid is built for the duration the
-    // owner set, not for a service's length.
-    const qs = blocked
-      ? `duration=${encodeURIComponent($('addDuration').value)}`
-      : `serviceId=${encodeURIComponent($('addService').value)}${addonQuery(state.addAddons)}`;
+    const qs = `serviceId=${encodeURIComponent($('addService').value)}${addonQuery(state.addAddons)}`;
     const data = await api(`/api/slots?date=${encodeURIComponent(state.selectedDate)}&${qs}&ownerGrid=1`);
     if (data.closed || data.slots.length === 0) {
       hint.textContent = data.message || 'No times available on that day.';
@@ -1352,17 +1423,15 @@ async function loadAddSlots() {
 
 function showAddForm() {
   hideEditForm();
+  hideBlockPanel();
   $('addDateLabel').textContent = formatDay(state.selectedDate);
   $('addName').value = '';
   $('addPhone').value = '';
   $('addEmail').value = '';
   $('addNotes').value = '';
-  $('addBlock').checked = false;
-  $('addDuration').value = '30';
   state.addSelectedTime = null;
   state.addAddons = [];
   renderAddonOptions('add');
-  syncBlockFields();
   $('addBookingForm').classList.remove('hidden');
   $('addSuccess').classList.add('hidden');
   const w = $('addNameWarn');
@@ -1378,7 +1447,6 @@ async function submitAddBooking(ev) {
   const ok = $('addSuccess');
   err.classList.add('hidden');
   ok.classList.add('hidden');
-  const blocked = $('addBlock').checked;
   if (!state.addSelectedTime) {
     err.textContent = 'Please pick a time slot.';
     err.classList.remove('hidden');
@@ -1392,35 +1460,29 @@ async function submitAddBooking(ev) {
     const body = {
       date: state.selectedDate,
       time: state.addSelectedTime,
-      name: blocked ? '' : $('addName').value.trim(),
-      phone: blocked ? '' : $('addPhone').value.trim(),
+      name: $('addName').value.trim(),
+      phone: $('addPhone').value.trim(),
       // Email is required by the booking API; when the owner leaves it
       // blank we store a placeholder so no confirmation is attempted.
-      email: blocked ? '' : (email || 'no-email@pxcutzz.local'),
+      email: email || 'no-email@pxcutzz.local',
       notes: $('addNotes').value.trim(),
-      blocked,
+      serviceId: $('addService').value,
+      addons: state.addAddons,
     };
-    // A block has a duration the owner sets, not a service.
-    if (blocked) body.duration = Number($('addDuration').value);
-    else { body.serviceId = $('addService').value; body.addons = state.addAddons; }
     const res = await api('/api/bookings', {
       method: 'POST',
       body: JSON.stringify(body),
     });
     const b = res.booking;
-    ok.textContent = b.blocked
-      ? `Blocked ${b.endMinutes - b.startMinutes} min on ${b.date} at ${b.time} — no customer, no confirmation sent.`
-      : `Booked: ${b.name} — ${b.serviceName} on ${b.date} at ${b.time}.` + (res.smsSent ? ' Confirmation text sent.' : ' (Confirmation text could not be sent — the client will still get the 3-hour reminder.)');
+    ok.textContent = `Booked: ${b.name} — ${b.serviceName} on ${b.date} at ${b.time}.` + (res.smsSent ? ' Confirmation text sent.' : ' (Confirmation text could not be sent — the client will still get the 3-hour reminder.)');
     ok.classList.remove('hidden');
     $('addName').value = '';
     $('addPhone').value = '';
     $('addEmail').value = '';
     $('addNotes').value = '';
-    $('addBlock').checked = false;
     state.addSelectedTime = null;
     state.addAddons = [];
     renderAddonOptions('add');
-    syncBlockFields();
     const bookings = await api('/api/bookings');
     state.bookings = bookings;
     renderCalendar();
@@ -1431,7 +1493,7 @@ async function submitAddBooking(ev) {
     err.classList.remove('hidden');
   } finally {
     btn.disabled = false;
-    syncBlockFields();
+    btn.textContent = 'Save booking';
   }
 }
 
@@ -1590,20 +1652,23 @@ state.selectedDate = def;
 
 $('prevMonthBtn').onclick = () => changeMonth(-1);
 $('nextMonthBtn').onclick = () => changeMonth(1);
-$('blockDayBtn').onclick = toggleBlockDay;
+$('blockBtn').onclick = showBlockPanel;
+$('blockTimeOption').onclick = showBlockTimeForm;
+$('blockWholeDayOption').onclick = toggleBlockDay;
+$('cancelBlockBtn').onclick = hideBlockPanel;
+$('blockTimeForm').addEventListener('submit', submitBlockTime);
+$('blockDuration').addEventListener('input', () => syncDurationQuickButtons('blockDuration'));
+$('blockDuration').addEventListener('change', () => { syncDurationQuickButtons('blockDuration'); loadBlockSlots(); });
 $('addBookingBtn').onclick = showAddForm;
 $('cancelAddBtn').onclick = hideAddForm;
 $('addBookingForm').addEventListener('submit', submitAddBooking);
 $('addService').addEventListener('change', () => { renderAddonOptions('add'); loadAddSlots(); });
-$('addBlock').addEventListener('change', () => { syncBlockFields(); loadAddSlots(); });
-$('addDuration').addEventListener('input', () => syncDurationQuickButtons('addDuration'));
-$('addDuration').addEventListener('change', () => { syncDurationQuickButtons('addDuration'); if ($('addBlock').checked) loadAddSlots(); });
 document.querySelectorAll('.duration-quick-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const inputId = btn.dataset.durationTarget;
     $(inputId).value = btn.dataset.duration;
     syncDurationQuickButtons(inputId);
-    if (inputId === 'addDuration') loadAddSlots();
+    if (inputId === 'blockDuration') loadBlockSlots();
     else loadEditSlots();
   });
 });

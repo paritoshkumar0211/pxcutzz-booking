@@ -210,6 +210,43 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 
 let store = null; // { kind, ... } — unified interface below
 
+// Last line of defence against double-bookings: the database itself
+// refuses an overlapping insert, and refuses an edit that moves a
+// booking into another one (or resurrects a cancelled booking onto a
+// taken time). The API checks first and returns a friendly 409, but
+// on 2026-12-12 a 10:00 AM beard booking was accepted over an existing
+// 10:15 AM Haircut & Beard, so the check now also lives where the
+// rows are written — no request path can skip it. Notes/payment-only
+// edits and completing a booking do not fire the update trigger.
+const BOOKING_CLASH_TRIGGERS = [
+  `CREATE TRIGGER IF NOT EXISTS bookings_no_overlap_insert
+   BEFORE INSERT ON bookings
+   WHEN NEW.status != 'cancelled' AND EXISTS (
+     SELECT 1 FROM bookings
+     WHERE date = NEW.date AND status != 'cancelled'
+       AND NEW.start_minutes < end_minutes
+       AND NEW.end_minutes > start_minutes
+   )
+   BEGIN SELECT RAISE(ABORT, 'booking clash'); END`,
+  `CREATE TRIGGER IF NOT EXISTS bookings_no_overlap_update
+   BEFORE UPDATE OF date, start_minutes, end_minutes, status ON bookings
+   WHEN NEW.status != 'cancelled'
+     AND (OLD.date != NEW.date
+       OR OLD.start_minutes != NEW.start_minutes
+       OR OLD.end_minutes != NEW.end_minutes
+       OR OLD.status = 'cancelled')
+     AND EXISTS (
+       SELECT 1 FROM bookings
+       WHERE id != NEW.id AND date = NEW.date AND status != 'cancelled'
+         AND NEW.start_minutes < end_minutes
+         AND NEW.end_minutes > start_minutes
+     )
+   BEGIN SELECT RAISE(ABORT, 'booking clash'); END`,
+];
+function isBookingClashError(e) {
+  return !!e && /booking clash/i.test(String(e.message || e));
+}
+
 function initSqlite() {
   const Database = require('better-sqlite3');
   const dbPath = path.join(DATA_DIR, 'bookings.db');
@@ -315,6 +352,7 @@ function initSqlite() {
   } catch (e) {
     console.warn('reminder_sent migration skipped:', e.message);
   }
+  for (const sql of BOOKING_CLASH_TRIGGERS) db.exec(sql);
   return {
     kind: 'sqlite',
     listBlocked: () => db.prepare('SELECT date FROM blocked_days ORDER BY date').all().map((r) => r.date),
@@ -539,6 +577,7 @@ async function initTurso() {
   if (!memberCols.rows.map((c) => c.name).includes('prior_haircuts')) {
     await client.execute('ALTER TABLE members ADD COLUMN prior_haircuts INTEGER NOT NULL DEFAULT 0');
   }
+  for (const sql of BOOKING_CLASH_TRIGGERS) await client.execute(sql);
   const rowsOf = (r) => r.rows;
   return {
     kind: 'turso',
@@ -742,12 +781,21 @@ function initJsonFallback() {
     list: () => [...rows].sort((a, b) => (a.date + a.startMinutes) - (b.date + b.startMinutes)),
     listOnDate: (date) => rows.filter((r) => r.date === date && r.status !== 'cancelled'),
     insert: (b) => {
+      if (rows.some((r) => r.date === b.date && r.status !== 'cancelled'
+        && b.startMinutes < r.endMinutes && b.endMinutes > r.startMinutes)) {
+        throw new Error('booking clash');
+      }
       const row = { id: (rows.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), ...b, status: 'confirmed', emailSent: !!b.emailSent, createdAt: new Date().toISOString(), notes: b.notes || '', blocked: !!b.blocked, addons: parseStoredAddons(b.addons), paymentText: '', paymentCents: null, paymentTill: false, paymentMethod: '', paymentInteracName: '' };
       rows.push(row); flush(); return row;
     },
     confirm: (id) => {
       const row = rows.find((r) => r.id === Number(id));
       if (!row) return null;
+      if (row.status === 'cancelled' && rows.some((r) => r.id !== row.id
+        && r.date === row.date && r.status !== 'cancelled'
+        && row.startMinutes < r.endMinutes && row.endMinutes > r.startMinutes)) {
+        throw new Error('booking clash');
+      }
       row.status = 'confirmed'; flush(); return row;
     },
     complete: (id) => {
@@ -765,6 +813,15 @@ function initJsonFallback() {
     update: (id, f) => {
       const row = rows.find((r) => r.id === Number(id));
       if (!row) return null;
+      const nextDate = f.date !== undefined ? f.date : row.date;
+      const nextStart = f.startMinutes !== undefined ? f.startMinutes : row.startMinutes;
+      const nextEnd = f.endMinutes !== undefined ? f.endMinutes : row.endMinutes;
+      const slotChanged = nextDate !== row.date || nextStart !== row.startMinutes || nextEnd !== row.endMinutes;
+      if (slotChanged && row.status !== 'cancelled' && rows.some((r) => r.id !== row.id
+        && r.date === nextDate && r.status !== 'cancelled'
+        && nextStart < r.endMinutes && nextEnd > r.startMinutes)) {
+        throw new Error('booking clash');
+      }
       for (const k of ['serviceId', 'serviceName', 'date', 'startMinutes', 'endMinutes', 'name', 'phone', 'email', 'notes', 'addons', 'paymentText', 'paymentCents', 'paymentTill', 'paymentMethod', 'paymentInteracName']) {
         if (f[k] !== undefined) row[k] = f[k];
       }
@@ -1704,16 +1761,24 @@ app.post('/api/bookings', async (req, res) => {
     if (alreadyBooked) return res.status(400).json({ error: 'This phone number already has an appointment on this day. To change or cancel, please call 6725882101.' });
   }
 
-  const row = await store.insert({
-    serviceId: isBlockedBooking ? 'blocked' : service.id, serviceName: isBlockedBooking ? 'Blocked' : service.name, date, startMinutes, endMinutes,
-    name: isBlockedBooking ? '' : String(name).trim(),
-    phone: isBlockedBooking ? '' : String(phone).trim(),
-    email: isBlockedBooking ? '' : String(email).trim().toLowerCase(),
-    emailSent: false,
-    notes: cleanNotes,
-    blocked: isBlockedBooking,
-    addons: addonIds,
-  });
+  let row;
+  try {
+    row = await store.insert({
+      serviceId: isBlockedBooking ? 'blocked' : service.id, serviceName: isBlockedBooking ? 'Blocked' : service.name, date, startMinutes, endMinutes,
+      name: isBlockedBooking ? '' : String(name).trim(),
+      phone: isBlockedBooking ? '' : String(phone).trim(),
+      email: isBlockedBooking ? '' : String(email).trim().toLowerCase(),
+      emailSent: false,
+      notes: cleanNotes,
+      blocked: isBlockedBooking,
+      addons: addonIds,
+    });
+  } catch (e) {
+    if (isBookingClashError(e)) {
+      return res.status(409).json({ error: 'Sorry, that time was just taken. Please pick another slot.' });
+    }
+    throw e;
+  }
   const saved = publicBooking(row);
   // A blocked slot is not a customer booking: no confirmation email,
   // no SMS — it just occupies the time.
@@ -1788,7 +1853,15 @@ app.get('/api/bookings', requireAdmin, async (req, res) => {
 });
 
 app.post('/api/bookings/:id/confirm', requireAdmin, async (req, res) => {
-  const row = await store.confirm(req.params.id);
+  let row;
+  try {
+    row = await store.confirm(req.params.id);
+  } catch (e) {
+    if (isBookingClashError(e)) {
+      return res.status(409).json({ error: 'That time is already taken. Please pick another slot.' });
+    }
+    throw e;
+  }
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
   res.json(adminBooking(row));
 });
@@ -1980,15 +2053,23 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
       [b.serviceId, ...parseStoredAddons(b.addons)].some((id) => selectedIds.has(id)));
     if (sameDay) return res.status(400).json({ error: 'This phone number already has an appointment on this day. To change or cancel, please call 6725882101.' });
   }
-  const row = await store.update(existing.id, {
-    serviceId: isBlockedRow ? existing.serviceId : service.id, serviceName: isBlockedRow ? existing.serviceName : service.name, date: newDate,
-    startMinutes, endMinutes,
-    name: String(newName || '').trim(), phone: String(newPhone || '').trim(),
-    email: String(newEmail || '').trim().toLowerCase(),
-    notes: notes !== undefined ? String(notes).trim().slice(0, 500) : existing.notes,
-    addons: addonIds,
-    resetReminder: newDate !== existing.date,
-  });
+  let row;
+  try {
+    row = await store.update(existing.id, {
+      serviceId: isBlockedRow ? existing.serviceId : service.id, serviceName: isBlockedRow ? existing.serviceName : service.name, date: newDate,
+      startMinutes, endMinutes,
+      name: String(newName || '').trim(), phone: String(newPhone || '').trim(),
+      email: String(newEmail || '').trim().toLowerCase(),
+      notes: notes !== undefined ? String(notes).trim().slice(0, 500) : existing.notes,
+      addons: addonIds,
+      resetReminder: newDate !== existing.date,
+    });
+  } catch (e) {
+    if (isBookingClashError(e)) {
+      return res.status(409).json({ error: 'That time is already taken. Please pick another slot.' });
+    }
+    throw e;
+  }
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
   // The appointment moved — tell the client the new time (the owner
   // does the moving in the dashboard, so they need no email about it).

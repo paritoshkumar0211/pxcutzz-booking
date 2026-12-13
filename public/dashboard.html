@@ -60,6 +60,12 @@
         <div id="addDurationRow" class="hidden">
           <label class="field-label" for="addDuration">Duration (minutes)</label>
           <input type="number" id="addDuration" min="15" max="480" step="15" value="30">
+          <div class="duration-quick" aria-label="Quick duration">
+            <button type="button" class="slot duration-quick-btn" data-duration-target="addDuration" data-duration="15">15 min</button>
+            <button type="button" class="slot duration-quick-btn" data-duration-target="addDuration" data-duration="30">30 min</button>
+            <button type="button" class="slot duration-quick-btn" data-duration-target="addDuration" data-duration="45">45 min</button>
+            <button type="button" class="slot duration-quick-btn" data-duration-target="addDuration" data-duration="60">60 min</button>
+          </div>
         </div>
         <div id="addServiceRow">
           <label class="field-label" for="addService">Service</label>
@@ -94,6 +100,12 @@
         <div id="editDurationRow" class="hidden">
           <label class="field-label" for="editDuration">Duration (minutes)</label>
           <input type="number" id="editDuration" min="15" max="480" step="15" value="30">
+          <div class="duration-quick" aria-label="Quick duration">
+            <button type="button" class="slot duration-quick-btn" data-duration-target="editDuration" data-duration="15">15 min</button>
+            <button type="button" class="slot duration-quick-btn" data-duration-target="editDuration" data-duration="30">30 min</button>
+            <button type="button" class="slot duration-quick-btn" data-duration-target="editDuration" data-duration="45">45 min</button>
+            <button type="button" class="slot duration-quick-btn" data-duration-target="editDuration" data-duration="60">60 min</button>
+          </div>
         </div>
         <div id="editServiceRow">
           <label class="field-label" for="editService">Service</label>

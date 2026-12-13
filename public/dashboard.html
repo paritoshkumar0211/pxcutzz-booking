@@ -49,24 +49,41 @@
           <p class="muted small" id="dayUpdated"></p>
         </div>
         <div class="day-actions">
-          <button class="btn block-day" id="blockDayBtn" type="button">Block whole day</button>
+          <button class="btn block-day" id="blockBtn" type="button">Block</button>
           <button class="btn primary" id="addBookingBtn" type="button">+ Add booking</button>
         </div>
       </div>
 
+      <section id="blockPanel" class="hidden">
+        <h3>Block — <span id="blockDateLabel"></span></h3>
+        <div class="block-options">
+          <button type="button" class="btn" id="blockTimeOption">Block time</button>
+          <button type="button" class="btn block-day" id="blockWholeDayOption">Block whole day</button>
+        </div>
+        <form id="blockTimeForm" class="hidden" novalidate>
+          <label class="field-label" for="blockDuration">Duration (minutes)</label>
+          <input type="number" id="blockDuration" min="15" max="480" step="15" value="30">
+          <div class="duration-quick" aria-label="Quick duration">
+            <button type="button" class="slot duration-quick-btn" data-duration-target="blockDuration" data-duration="15">15 min</button>
+            <button type="button" class="slot duration-quick-btn" data-duration-target="blockDuration" data-duration="30">30 min</button>
+            <button type="button" class="slot duration-quick-btn" data-duration-target="blockDuration" data-duration="45">45 min</button>
+            <button type="button" class="slot duration-quick-btn" data-duration-target="blockDuration" data-duration="60">60 min</button>
+          </div>
+          <label class="field-label">Time</label>
+          <div class="slots" id="blockSlotGrid"></div>
+          <p class="muted" id="blockTimeHint"></p>
+          <label>Notes (optional) <textarea id="blockNotes" rows="2" autocomplete="off" placeholder="Anything to remember about this block"></textarea></label>
+          <div id="blockError" class="alert error hidden"></div>
+          <p id="blockSuccess" class="alert success hidden"></p>
+          <div class="row">
+            <button type="button" class="btn" id="cancelBlockBtn">Cancel</button>
+            <button type="submit" class="btn primary" id="blockSubmitBtn">Block this time</button>
+          </div>
+        </form>
+      </section>
+
       <form id="addBookingForm" class="hidden" novalidate>
         <h3>Add a booking — <span id="addDateLabel"></span></h3>
-        <label class="block-check"><input type="checkbox" id="addBlock"> Block this time (no customer)</label>
-        <div id="addDurationRow" class="hidden">
-          <label class="field-label" for="addDuration">Duration (minutes)</label>
-          <input type="number" id="addDuration" min="15" max="480" step="15" value="30">
-          <div class="duration-quick" aria-label="Quick duration">
-            <button type="button" class="slot duration-quick-btn" data-duration-target="addDuration" data-duration="15">15 min</button>
-            <button type="button" class="slot duration-quick-btn" data-duration-target="addDuration" data-duration="30">30 min</button>
-            <button type="button" class="slot duration-quick-btn" data-duration-target="addDuration" data-duration="45">45 min</button>
-            <button type="button" class="slot duration-quick-btn" data-duration-target="addDuration" data-duration="60">60 min</button>
-          </div>
-        </div>
         <div id="addServiceRow">
           <label class="field-label" for="addService">Service</label>
           <select id="addService"></select>

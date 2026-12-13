@@ -107,6 +107,9 @@ footer a { color:#e8ddc2; }
 .day-actions { display:flex; gap:10px; flex-wrap:wrap; }
 .block-day { color:#991b1b; border-color:#e5b8b8; background:#fff; }
 .block-day:hover { border-color:#991b1b; }
+.block-options { display:flex; gap:10px; margin:14px 0; }
+.block-options .btn { flex:1; }
+.block-options .btn:disabled { opacity:.55; cursor:not-allowed; }
 .dash-table { margin-top:16px; }
 .sms-link { display:inline-block; border:1px solid #cfc0a0; border-radius:8px; padding:4px 10px; font-size:13px; text-decoration:none; color:var(--accent); white-space:nowrap; }
 .sms-link:hover { border-color:var(--accent); }

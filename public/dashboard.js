@@ -1288,6 +1288,18 @@ function hideAddForm() {
   hideEditForm();
 }
 
+// Quick block lengths under the duration box: one tap fills the box
+// (typing a custom length still works), and the matching button stays
+// highlighted so the chosen length is obvious.
+function syncDurationQuickButtons(inputId) {
+  const value = String($(inputId).value);
+  document.querySelectorAll(`.duration-quick-btn[data-duration-target="${inputId}"]`).forEach((btn) => {
+    const selected = btn.dataset.duration === value;
+    btn.classList.toggle('selected', selected);
+    btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  });
+}
+
 // "Block this time (no customer)": customer fields don't apply —
 // disable and grey them out, and the submit button says what it does.
 // Blocking needs a length, not a service — show the duration field
@@ -1302,6 +1314,7 @@ function syncBlockFields() {
   $('addPhone').required = !blocked;
   $('addSubmitBtn').textContent = blocked ? 'Block this time' : 'Save booking';
   $('addDurationRow').classList.toggle('hidden', !blocked);
+  syncDurationQuickButtons('addDuration');
   $('addServiceRow').classList.toggle('hidden', blocked);
   $('addAddonRow').classList.toggle('hidden', blocked);
 }
@@ -1494,6 +1507,7 @@ function showEditForm(b) {
     state.editAddons = Array.isArray(b.addons) ? [...b.addons] : [];
     renderAddonOptions('edit');
   }
+  syncDurationQuickButtons('editDuration');
   $('editDate').value = b.date;
   $('editName').value = b.name;
   $('editPhone').value = b.phone;
@@ -1582,11 +1596,22 @@ $('cancelAddBtn').onclick = hideAddForm;
 $('addBookingForm').addEventListener('submit', submitAddBooking);
 $('addService').addEventListener('change', () => { renderAddonOptions('add'); loadAddSlots(); });
 $('addBlock').addEventListener('change', () => { syncBlockFields(); loadAddSlots(); });
-$('addDuration').addEventListener('change', () => { if ($('addBlock').checked) loadAddSlots(); });
+$('addDuration').addEventListener('input', () => syncDurationQuickButtons('addDuration'));
+$('addDuration').addEventListener('change', () => { syncDurationQuickButtons('addDuration'); if ($('addBlock').checked) loadAddSlots(); });
+document.querySelectorAll('.duration-quick-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const inputId = btn.dataset.durationTarget;
+    $(inputId).value = btn.dataset.duration;
+    syncDurationQuickButtons(inputId);
+    if (inputId === 'addDuration') loadAddSlots();
+    else loadEditSlots();
+  });
+});
 $('cancelEditBtn').onclick = hideEditForm;
 $('editBookingForm').addEventListener('submit', submitEditBooking);
 $('editService').addEventListener('change', () => { renderAddonOptions('edit'); loadEditSlots(); });
-$('editDuration').addEventListener('change', loadEditSlots);
+$('editDuration').addEventListener('input', () => syncDurationQuickButtons('editDuration'));
+$('editDuration').addEventListener('change', () => { syncDurationQuickButtons('editDuration'); loadEditSlots(); });
 $('editDate').addEventListener('change', loadEditSlots);
 $('dashUnlockBtn').onclick = unlockDashboard;
 $('dashTokenInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockDashboard(); });

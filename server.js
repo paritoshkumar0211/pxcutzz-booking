@@ -27,6 +27,7 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 
 // ---------------------------------------------------------------------------
 // Config
@@ -49,6 +50,10 @@ function overlapsLunch(startMinutes, endMinutes) {
   return startMinutes < LUNCH_END_MINUTES && endMinutes > LUNCH_START_MINUTES;
 }
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || ''; // if set, Manage view needs it
+// Separate secret for the scheduled reminder jobs only (2026-12-15):
+// they must never need the dashboard admin token. Reminder endpoints
+// accept this secret (x-reminder-secret header) or the admin token.
+const REMINDER_SECRET = process.env.REMINDER_SECRET || '';
 // Owner's phone for booking alerts and the SMS test endpoint.
 const OWNER_PHONE = process.env.OWNER_PHONE || '+16725882101';
 
@@ -1855,16 +1860,34 @@ function adminManualEntry(b) {
   return { id: b.id, date: b.date, name: b.name || '', time: b.timeText ?? b.time_text ?? '', startMinutes: b.startMinutes ?? b.start_minutes ?? null, manual: true, ...paymentAdminFields(b) };
 }
 
+function secretEquals(given, expected) {
+  if (!given || !expected) return false;
+  const a = Buffer.from(String(given));
+  const b = Buffer.from(String(expected));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 function requireAdmin(req, res, next) {
   if (!ADMIN_TOKEN) return next();
   const token = req.query.token || req.headers['x-admin-token'];
-  if (token === ADMIN_TOKEN) return next();
+  if (secretEquals(token, ADMIN_TOKEN)) return next();
   return res.status(401).json({ error: 'Admin token required. Set it in the Manage view.' });
+}
+
+// Reminder endpoints only: the separate reminder secret, or the admin
+// token (owner testing). The reminder secret opens nothing else —
+// bookings, members, payments and the dashboard stay admin-only.
+function requireReminder(req, res, next) {
+  if (secretEquals(req.headers['x-reminder-secret'], REMINDER_SECRET)) return next();
+  if (!ADMIN_TOKEN) return next();
+  const token = req.query.token || req.headers['x-admin-token'];
+  if (secretEquals(token, ADMIN_TOKEN)) return next();
+  return res.status(401).json({ error: 'Reminder secret required.' });
 }
 
 app.get('/api/health', (req, res) => res.json({
   ok: true, salon: SALON_NAME, storage: store.kind,
-  emailConfigured: emailIsConfigured(), smsConfigured: !!smsClient, adminProtected: !!ADMIN_TOKEN,
+  emailConfigured: emailIsConfigured(), smsConfigured: !!smsClient, adminProtected: !!ADMIN_TOKEN, reminderSecretConfigured: !!REMINDER_SECRET,
 }));
 
 app.get('/api/info', (req, res) => res.json({
@@ -2380,7 +2403,7 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
 // Idempotent: a booking is flagged only after its text succeeds, and
 // only unflagged bookings are picked up, so a repeat call never
 // double-texts anyone.
-app.post('/api/reminders/send-due', requireAdmin, async (req, res) => {
+app.post('/api/reminders/send-due', requireReminder, async (req, res) => {
   // 1-day-before reminders are disabled — sent/failed/skipped stay 0.
   const tomorrow = tomorrowInSalonTz();
   let sent = 0, failed = 0, skipped = 0;
@@ -2413,7 +2436,7 @@ app.post('/api/reminders/send-due', requireAdmin, async (req, res) => {
 // a repeat call never double-emails anyone. An admin may pass
 // {"date": "YYYY-MM-DD"} to send for a different date (testing);
 // otherwise tomorrow is used.
-app.post('/api/reminders/send-due-email', requireAdmin, async (req, res) => {
+app.post('/api/reminders/send-due-email', requireReminder, async (req, res) => {
   const targetDate = isValidDate(req.body?.date) ? req.body.date : tomorrowInSalonTz();
   let sent = 0, failed = 0, skipped = 0;
   const bookings = await store.list();
@@ -2782,7 +2805,7 @@ function effectiveNextReminder(member, bookings, today) {
 // their latest upcoming haircut, so they are nudged to book the one
 // after that. The same call also sends the one-time renewal reminder
 // to members whose membership has finished.
-app.post('/api/members/reminders/send-due', requireAdmin, async (req, res) => {
+app.post('/api/members/reminders/send-due', requireReminder, async (req, res) => {
   const today = todayInSalonTz();
   const members = await store.listMembers();
   const bookings = await store.list();

@@ -143,9 +143,13 @@ footer a { color:#e8ddc2; }
 .row-done td { opacity:.78; }
 .payment-field { min-width:258px; display:grid; grid-template-columns:126px 126px; gap:6px; }
 .payment-group { display:grid; gap:6px; align-content:start; }
-.manual-name-input { width:150px !important; }
 .payment-label { display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
 .payment-input { width:126px !important; max-width:100%; padding:7px 8px !important; margin:3px 0 0 !important; border-radius:8px !important; font-size:15px !important; font-weight:700; }
+/* Manual name reads like every other customer name in the day list —
+   plain table text, not a bold boxed payment field (owner, 2026-12-14). */
+.manual-name-input { width:150px !important; max-width:100%; padding:0 !important; margin:0 !important; border:none !important; border-radius:0 !important; background:transparent !important; color:inherit; font-family:inherit; font-size:14px !important; font-weight:400; line-height:inherit; }
+.manual-name-input::placeholder { color:var(--muted); font-weight:400; }
+.manual-name-input:focus { outline:1px solid var(--accent-light); outline-offset:2px; background:#fff !important; }
 .payment-feedback { font-size:11px; color:var(--ok); min-height:16px; margin-top:2px; max-width:126px; }
 .payment-feedback.error { color:#991b1b; font-weight:700; }
 .payment-total { margin-top:14px; border:2px solid var(--accent-light); background:#fbf6ea; border-radius:12px; padding:14px 16px; }

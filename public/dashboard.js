@@ -949,14 +949,62 @@ function createPaymentField(b, savePath, collection) {
   return wrap;
 }
 // Manual entry row: last-minute walk-in/call client recorded with
-// just a name and money. No time slot is blocked and no reminder is
-// sent; the payment (with split Extra) counts in the Day total.
+// just a written time, name, and money. No time slot is blocked and
+// no reminder is sent; the payment (with split Extra) counts in the
+// Day total, and a written time sorts the row into the day list.
 function manualEntryRow(entry) {
   const tr = document.createElement('tr');
   tr.className = 'row-manual';
   tr.innerHTML = '<td></td><td></td><td></td><td></td><td></td><td></td>';
   const tds = tr.querySelectorAll('td');
-  tds[0].textContent = 'Manual';
+  // Written time, plain like the appointment times beside it. He can
+  // type "5:30", "530", or "5:30 PM"; the server normalizes it to
+  // "5:30 PM" and the row then sorts to that place in the day list.
+  const timeInput = document.createElement('input');
+  timeInput.type = 'text';
+  timeInput.className = 'payment-input manual-name-input manual-time-input';
+  timeInput.placeholder = 'Time';
+  timeInput.autocomplete = 'off';
+  timeInput.maxLength = 12;
+  timeInput.value = entry.time || '';
+  timeInput.dataset.savedValue = timeInput.value;
+  timeInput.setAttribute('aria-label', 'Manual entry time');
+  async function saveTime() {
+    if (timeInput.value.trim() === timeInput.dataset.savedValue) {
+      timeInput.value = timeInput.dataset.savedValue;
+      delete timeInput.dataset.dirty; return;
+    }
+    timeInput.dataset.saving = '1';
+    try {
+      const saved = await api(`/api/manual-entries/${encodeURIComponent(entry.id)}`, {
+        method: 'POST', body: JSON.stringify({ time: timeInput.value }),
+      });
+      entry.time = saved.time || '';
+      entry.startMinutes = saved.startMinutes ?? null;
+      timeInput.value = entry.time;
+      timeInput.dataset.savedValue = entry.time;
+      delete timeInput.dataset.dirty;
+      // Re-sort into the day list once he is done with this row, so
+      // tabbing on to name/money never loses his place.
+      setTimeout(() => {
+        if (!tr.contains(document.activeElement)) renderDayDetail();
+      }, 350);
+    } catch (e) {
+      timeInput.dataset.dirty = '1';
+      showError(e.message);
+    } finally {
+      delete timeInput.dataset.saving;
+    }
+  }
+  timeInput.addEventListener('input', () => {
+    if (timeInput.value.trim() === timeInput.dataset.savedValue) delete timeInput.dataset.dirty;
+    else timeInput.dataset.dirty = '1';
+  });
+  timeInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); saveTime(); }
+  });
+  timeInput.addEventListener('blur', saveTime);
+  tds[0].appendChild(timeInput);
   const nameInput = document.createElement('input');
   nameInput.type = 'text';
   nameInput.className = 'payment-input manual-name-input';
@@ -1004,7 +1052,7 @@ function manualEntryRow(entry) {
   delBtn.className = 'row-action danger';
   delBtn.textContent = 'Delete';
   delBtn.onclick = async () => {
-    if ((entry.name || entry.paymentText || entry.payment2Text)
+    if ((entry.time || entry.name || entry.paymentText || entry.payment2Text)
       && !window.confirm('Delete this manual entry?')) return;
     delBtn.disabled = true;
     try {
@@ -1029,7 +1077,7 @@ async function addManualEntry() {
     });
     state.manualEntries.push(entry);
     renderDayDetail();
-    const inputs = document.querySelectorAll('.manual-name-input');
+    const inputs = document.querySelectorAll('.manual-time-input');
     const last = inputs[inputs.length - 1];
     if (last) last.focus();
   } catch (e) {
@@ -1087,21 +1135,30 @@ function renderDayDetail() {
 
   const manualRows = state.manualEntries.filter((b) => b.date === ds);
   const tbody = $('dayRows');
-  if (!rows.length) {
-    tbody.innerHTML = manualRows.length ? '' : `<tr><td colspan="6" class="muted">${isTuesday ? 'Closed on Tuesdays.' : isBlocked ? 'Day blocked — no bookings.' : 'No bookings yet.'}</td></tr>`;
+  if (!rows.length && !manualRows.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted">${isTuesday ? 'Closed on Tuesdays.' : isBlocked ? 'Day blocked — no bookings.' : 'No bookings yet.'}</td></tr>`;
     if (showLunch) tbody.appendChild(lunchRow());
-    manualRows.forEach((entry) => tbody.appendChild(manualEntryRow(entry)));
     renderPaymentTotal();
     return;
   }
+  // Manual entries with a written time sit in the list at that time,
+  // like appointments; ones without a time go at the end.
+  const items = [...rows, ...manualRows].sort((a, b) =>
+    ((a.startMinutes ?? Infinity) - (b.startMinutes ?? Infinity))
+    || ((a.manual ? 1 : 0) - (b.manual ? 1 : 0))
+    || ((a.id || 0) - (b.id || 0)));
   tbody.innerHTML = '';
   let lunchInserted = false;
-  rows.forEach((b) => {
-    // Insert the lunch row in time order, before the first booking
+  items.forEach((b) => {
+    // Insert the lunch row in time order, before the first row
     // starting at/after 2:30 PM.
-    if (showLunch && !lunchInserted && (b.startMinutes ?? 0) >= LUNCH_END) {
+    if (showLunch && !lunchInserted && (b.startMinutes ?? Infinity) >= LUNCH_END) {
       tbody.appendChild(lunchRow());
       lunchInserted = true;
+    }
+    if (b.manual) {
+      tbody.appendChild(manualEntryRow(b));
+      return;
     }
     const tr = document.createElement('tr');
     if (b.status === 'completed') tr.classList.add('row-done');
@@ -1216,9 +1273,8 @@ function renderDayDetail() {
     if (!b.blocked) tds[5].appendChild(createPaymentField(b));
     tbody.appendChild(tr);
   });
-  // No booking at/after 2:30 PM — the lunch row goes at the end.
+  // No row at/after 2:30 PM — the lunch row goes at the end.
   if (showLunch && !lunchInserted) tbody.appendChild(lunchRow());
-  manualRows.forEach((entry) => tbody.appendChild(manualEntryRow(entry)));
   renderPaymentTotal();
 }
 

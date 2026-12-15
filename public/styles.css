@@ -143,6 +143,7 @@ footer a { color:#e8ddc2; }
 .row-done td { opacity:.78; }
 .payment-field { min-width:258px; display:grid; grid-template-columns:126px 126px; gap:6px; }
 .payment-group { display:grid; gap:6px; align-content:start; }
+.manual-name-input { width:150px !important; }
 .payment-label { display:block; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
 .payment-input { width:126px !important; max-width:100%; padding:7px 8px !important; margin:3px 0 0 !important; border-radius:8px !important; font-size:15px !important; font-weight:700; }
 .payment-feedback { font-size:11px; color:var(--ok); min-height:16px; margin-top:2px; max-width:126px; }

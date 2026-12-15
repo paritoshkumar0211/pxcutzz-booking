@@ -256,12 +256,16 @@ function fillServiceSelect() {
 // ---------------------------------------------------------------------------
 // Calendar
 // ---------------------------------------------------------------------------
-// Calendar badges count customer bookings only (cancelled and blocked
-// slots excluded, completed still counted).
+// Calendar badges show total appointments for the day, manual
+// entries included (owner, 2026-12-14). Cancelled and blocked slots
+// are excluded; completed appointments still count.
 function countsByDate() {
   const counts = {};
   state.bookings.forEach((b) => {
     if (b.status === 'cancelled' || b.blocked) return;
+    counts[b.date] = (counts[b.date] || 0) + 1;
+  });
+  state.manualEntries.forEach((b) => {
     counts[b.date] = (counts[b.date] || 0) + 1;
   });
   return counts;
@@ -1058,6 +1062,7 @@ function manualEntryRow(entry) {
     try {
       await api(`/api/manual-entries/${encodeURIComponent(entry.id)}/delete`, { method: 'POST', body: '{}' });
       state.manualEntries = state.manualEntries.filter((x) => String(x.id) !== String(entry.id));
+      renderCalendar();
       renderDayDetail();
     } catch (e) {
       delBtn.disabled = false;
@@ -1076,6 +1081,8 @@ async function addManualEntry() {
       method: 'POST', body: JSON.stringify({ date: state.selectedDate }),
     });
     state.manualEntries.push(entry);
+    // Calendar badge above updates right away, manual included.
+    renderCalendar();
     renderDayDetail();
     const inputs = document.querySelectorAll('.manual-time-input');
     const last = inputs[inputs.length - 1];
@@ -1093,16 +1100,18 @@ function renderDayDetail() {
     .sort((a, b) => (a.startMinutes ?? 0) - (b.startMinutes ?? 0));
   const isTuesday = weekdayOf(ds) === CLOSED_WEEKDAY;
   const isBlocked = state.blocked.has(ds);
-  // Day count counts customer bookings only (cancelled and blocked
-  // slots excluded, completed still counted).
-  const activeCount = rows.filter((b) => b.status !== 'cancelled' && !b.blocked).length;
+  // Day count is total appointments, manual entries included, same
+  // as the calendar badge (cancelled and blocked slots excluded,
+  // completed still counted).
+  const activeCount = rows.filter((b) => b.status !== 'cancelled' && !b.blocked).length
+    + state.manualEntries.filter((b) => b.date === ds).length;
 
   $('dayTitle').textContent = formatDay(ds);
   $('dayCount').textContent = isTuesday
     ? 'Closed — the salon is closed on Tuesdays.'
     : isBlocked
-      ? `Blocked by the owner · ${activeCount} booking${activeCount === 1 ? '' : 's'}`
-      : `${activeCount} booking${activeCount === 1 ? '' : 's'}`;
+      ? `Blocked by the owner · ${activeCount} appointment${activeCount === 1 ? '' : 's'}`
+      : `${activeCount} appointment${activeCount === 1 ? '' : 's'}`;
   const upd = $('dayUpdated');
   if (upd) {
     const t = new Date().toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Vancouver' });

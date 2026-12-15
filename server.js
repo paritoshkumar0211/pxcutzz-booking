@@ -287,6 +287,22 @@ function initSqlite() {
     adjustment_units INTEGER NOT NULL,
     updated_at TEXT NOT NULL
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS manual_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    date TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    payment_text TEXT NOT NULL DEFAULT '',
+    payment_cents INTEGER,
+    payment_till INTEGER NOT NULL DEFAULT 0,
+    payment_method TEXT NOT NULL DEFAULT '',
+    payment_interac_name TEXT NOT NULL DEFAULT '',
+    payment2_text TEXT NOT NULL DEFAULT '',
+    payment2_cents INTEGER,
+    payment2_till INTEGER NOT NULL DEFAULT 0,
+    payment2_method TEXT NOT NULL DEFAULT '',
+    payment2_interac_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS members (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -396,6 +412,25 @@ function initSqlite() {
       }
       return { date, adjustmentUnits };
     },
+    // Manual entries: last-minute walk-in/call clients the owner
+    // records with just a name and money. No slot, phone, service,
+    // reminder, or membership — only the day total sees them.
+    listManualEntries: () => db.prepare('SELECT * FROM manual_entries ORDER BY date, id').all(),
+    insertManualEntry: (date) => {
+      const r = db.prepare('INSERT INTO manual_entries (date, created_at) VALUES (?, ?)')
+        .run(date, new Date().toISOString());
+      return db.prepare('SELECT * FROM manual_entries WHERE id = ?').get(r.lastInsertRowid);
+    },
+    updateManualEntry: (id, f) => {
+      const map = { name: 'name', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
+      const sets = []; const vals = [];
+      for (const [k, col] of Object.entries(map)) {
+        if (f[k] !== undefined) { sets.push(`${col} = ?`); vals.push((k === 'paymentTill' || k === 'payment2Till') ? (f[k] ? 1 : 0) : f[k]); }
+      }
+      if (sets.length) db.prepare(`UPDATE manual_entries SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+      return db.prepare('SELECT * FROM manual_entries WHERE id = ?').get(id) || null;
+    },
+    deleteManualEntry: (id) => { db.prepare('DELETE FROM manual_entries WHERE id = ?').run(id); },
     list: () => db.prepare('SELECT * FROM bookings ORDER BY date, start_minutes').all(),
     listOnDate: (date) =>
       db.prepare("SELECT * FROM bookings WHERE date = ? AND status != 'cancelled'").all(date),
@@ -542,6 +577,22 @@ async function initTurso() {
     adjustment_units INTEGER NOT NULL,
     updated_at TEXT NOT NULL
   )`);
+  await client.execute(`CREATE TABLE IF NOT EXISTS manual_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    date TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    payment_text TEXT NOT NULL DEFAULT '',
+    payment_cents INTEGER,
+    payment_till INTEGER NOT NULL DEFAULT 0,
+    payment_method TEXT NOT NULL DEFAULT '',
+    payment_interac_name TEXT NOT NULL DEFAULT '',
+    payment2_text TEXT NOT NULL DEFAULT '',
+    payment2_cents INTEGER,
+    payment2_till INTEGER NOT NULL DEFAULT 0,
+    payment2_method TEXT NOT NULL DEFAULT '',
+    payment2_interac_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`);
   await client.execute(`CREATE TABLE IF NOT EXISTS members (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -644,6 +695,28 @@ async function initTurso() {
       }
       return { date, adjustmentUnits };
     },
+    listManualEntries: async () => rowsOf(await client.execute('SELECT * FROM manual_entries ORDER BY date, id')),
+    insertManualEntry: async (date) => {
+      const r = await client.execute({ sql: 'INSERT INTO manual_entries (date, created_at) VALUES (?, ?)', args: [date, new Date().toISOString()] });
+      let id = (r.lastInsertRowid !== undefined && r.lastInsertRowid !== null) ? Number(r.lastInsertRowid) : null;
+      if (id === null) {
+        const maxRow = await client.execute('SELECT MAX(id) AS max_id FROM manual_entries');
+        id = Number(maxRow.rows[0].max_id);
+      }
+      const row = await client.execute({ sql: 'SELECT * FROM manual_entries WHERE id = ?', args: [id] });
+      return row.rows[0];
+    },
+    updateManualEntry: async (id, f) => {
+      const map = { name: 'name', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
+      const sets = []; const vals = [];
+      for (const [k, col] of Object.entries(map)) {
+        if (f[k] !== undefined) { sets.push(`${col} = ?`); vals.push((k === 'paymentTill' || k === 'payment2Till') ? (f[k] ? 1 : 0) : f[k]); }
+      }
+      if (sets.length) await client.execute({ sql: `UPDATE manual_entries SET ${sets.join(', ')} WHERE id = ?`, args: [...vals, id] });
+      const row = await client.execute({ sql: 'SELECT * FROM manual_entries WHERE id = ?', args: [id] });
+      return row.rows[0] || null;
+    },
+    deleteManualEntry: async (id) => { await client.execute({ sql: 'DELETE FROM manual_entries WHERE id = ?', args: [id] }); },
     list: async () => rowsOf(await client.execute('SELECT * FROM bookings ORDER BY date, start_minutes')),
     listOnDate: async (date) =>
       rowsOf(await client.execute({ sql: "SELECT * FROM bookings WHERE date = ? AND status != 'cancelled'", args: [date] })),
@@ -803,6 +876,13 @@ function initJsonFallback() {
     && Number.isInteger(r.adjustmentUnits) && r.adjustmentUnits !== 0
     && Math.abs(r.adjustmentUnits) <= MAX_DAY_PAYMENT_ADJUSTMENT_UNITS);
   const flushAdjustments = () => { try { fs.writeFileSync(adjustmentsFile, JSON.stringify(dayPaymentAdjustments, null, 2)); } catch (_) { /* in-memory only */ } };
+  const manualFile = path.join(DATA_DIR, 'manual-entries.json');
+  let manualEntries = [];
+  try {
+    if (fs.existsSync(manualFile)) manualEntries = JSON.parse(fs.readFileSync(manualFile, 'utf8'));
+    if (!Array.isArray(manualEntries)) manualEntries = [];
+  } catch (_) { manualEntries = []; }
+  const flushManual = () => { try { fs.writeFileSync(manualFile, JSON.stringify(manualEntries, null, 2)); } catch (_) { /* in-memory only */ } };
   return {
     kind: 'json',
     listBlocked: () => [...blocked].sort(),
@@ -820,6 +900,20 @@ function initJsonFallback() {
       flushAdjustments();
       return { date, adjustmentUnits };
     },
+    listManualEntries: () => [...manualEntries].sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.id - b.id),
+    insertManualEntry: (date) => {
+      const row = { id: (manualEntries.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), date, name: '', paymentText: '', paymentCents: null, paymentTill: false, paymentMethod: '', paymentInteracName: '', payment2Text: '', payment2Cents: null, payment2Till: false, payment2Method: '', payment2InteracName: '', createdAt: new Date().toISOString() };
+      manualEntries.push(row); flushManual(); return row;
+    },
+    updateManualEntry: (id, f) => {
+      const row = manualEntries.find((r) => r.id === Number(id));
+      if (!row) return null;
+      for (const k of ['name', 'paymentText', 'paymentCents', 'paymentTill', 'paymentMethod', 'paymentInteracName', 'payment2Text', 'payment2Cents', 'payment2Till', 'payment2Method', 'payment2InteracName']) {
+        if (f[k] !== undefined) row[k] = f[k];
+      }
+      flushManual(); return row;
+    },
+    deleteManualEntry: (id) => { manualEntries = manualEntries.filter((r) => r.id !== Number(id)); flushManual(); },
     list: () => [...rows].sort((a, b) => (a.date + a.startMinutes) - (b.date + b.startMinutes)),
     listOnDate: (date) => rows.filter((r) => r.date === date && r.status !== 'cancelled'),
     insert: (b) => {
@@ -973,6 +1067,10 @@ async function initStore() {
     unblock: async (d) => { await raw.unblock(d); },
     listDayPaymentAdjustments: async () => await raw.listDayPaymentAdjustments(),
     setDayPaymentAdjustment: async (d, units) => await raw.setDayPaymentAdjustment(d, units),
+    listManualEntries: async () => (await raw.listManualEntries()).map(normManualEntry),
+    insertManualEntry: async (d) => normManualEntry(await raw.insertManualEntry(d)),
+    updateManualEntry: async (id, f) => normManualEntry(await raw.updateManualEntry(id, f)),
+    deleteManualEntry: async (id) => { await raw.deleteManualEntry(id); },
     listMembers: async () => (await raw.listMembers()).map(normMember),
     // Find a member by phone, matching on the last 10 digits so
     // "+1 672-..." and "672-..." are the same person.
@@ -1018,6 +1116,24 @@ function norm(b) {
     emailSent: !!(b.email_sent ?? b.emailSent),
     reminderSent: !!(b.reminder_sent ?? b.reminderSent),
     emailReminderSent: !!(b.email_reminder_sent ?? b.emailReminderSent),
+    createdAt: b.created_at || b.createdAt,
+  };
+}
+
+function normManualEntry(b) {
+  if (!b) return null;
+  return {
+    id: b.id, date: b.date, name: b.name || '',
+    paymentText: b.payment_text ?? b.paymentText ?? '',
+    paymentCents: b.payment_cents ?? b.paymentCents ?? null,
+    paymentTill: !!(b.payment_till ?? b.paymentTill ?? 0),
+    paymentMethod: b.payment_method ?? b.paymentMethod ?? '',
+    paymentInteracName: b.payment_interac_name ?? b.paymentInteracName ?? '',
+    payment2Text: b.payment2_text ?? b.payment2Text ?? '',
+    payment2Cents: b.payment2_cents ?? b.payment2Cents ?? null,
+    payment2Till: !!(b.payment2_till ?? b.payment2Till ?? 0),
+    payment2Method: b.payment2_method ?? b.payment2Method ?? '',
+    payment2InteracName: b.payment2_interac_name ?? b.payment2InteracName ?? '',
     createdAt: b.created_at || b.createdAt,
   };
 }
@@ -1653,11 +1769,10 @@ function publicBooking(b) {
 // Authenticated dashboard shape. Keep this separate from
 // publicBooking(): actual money entered by the owner must never be
 // present in a public booking response or any public API.
-function adminBooking(b) {
+function paymentAdminFields(b) {
   const paymentMethod = PAYMENT_METHODS.includes(b.paymentMethod) ? b.paymentMethod : '';
   const payment2Method = PAYMENT_METHODS.includes(b.payment2Method) ? b.payment2Method : '';
   return {
-    ...publicBooking(b),
     paymentText: b.paymentText || '',
     paymentCents: b.paymentCents ?? null,
     // paymentTill records Till in the amount text only;
@@ -1678,6 +1793,13 @@ function adminBooking(b) {
     payment2Pending: payment2Method === 'Pending',
     payment2TillEffective: !!b.payment2Till || payment2Method === 'Till',
   };
+}
+function adminBooking(b) {
+  return { ...publicBooking(b), ...paymentAdminFields(b) };
+}
+// Manual entry (name + money only, dashboard/admin only).
+function adminManualEntry(b) {
+  return { id: b.id, date: b.date, name: b.name || '', manual: true, ...paymentAdminFields(b) };
 }
 
 function requireAdmin(req, res, next) {
@@ -1930,6 +2052,41 @@ app.post('/api/bookings/:id/complete', requireAdmin, async (req, res) => {
   res.json(adminBooking(row));
 });
 
+// Parse a partial payment update (first and/or split second payment).
+// Only fields actually sent are written, so saving one control can
+// never wipe another; an Interac name stays stored if the type is
+// switched away and back.
+function parsePaymentUpdate(body) {
+  const prefixes = ['payment', 'payment2'];
+  const hasAny = prefixes.some((prefix) =>
+    ['Text', 'Method', 'InteracName'].some((suffix) =>
+      Object.prototype.hasOwnProperty.call(body, prefix + suffix)));
+  if (!hasAny) return { error: 'Enter a payment amount, type, or Interac name.' };
+  const update = {};
+  for (const prefix of prefixes) {
+    if (Object.prototype.hasOwnProperty.call(body, `${prefix}Text`)) {
+      const payment = parsePaymentInput(body[`${prefix}Text`]);
+      if (!payment) return { error: 'Enter an amount like 45, $45.50, or 47.5 Till.' };
+      update[`${prefix}Text`] = payment.paymentText;
+      update[`${prefix}Cents`] = payment.paymentCents;
+      update[`${prefix}Till`] = payment.paymentTill;
+    }
+    if (Object.prototype.hasOwnProperty.call(body, `${prefix}Method`)) {
+      const paymentMethod = parsePaymentMethod(body[`${prefix}Method`]);
+      if (paymentMethod === null)
+        return { error: 'Choose Till, Cash, Koho, Scotia, Interac, or Pending.' };
+      update[`${prefix}Method`] = paymentMethod;
+    }
+    if (Object.prototype.hasOwnProperty.call(body, `${prefix}InteracName`)) {
+      const paymentInteracName = parsePaymentInteracName(body[`${prefix}InteracName`]);
+      if (paymentInteracName === null)
+        return { error: `Interac name must be ${MAX_PAYMENT_INTERAC_NAME_LENGTH} characters or less.` };
+      update[`${prefix}InteracName`] = paymentInteracName;
+    }
+  }
+  return { update };
+}
+
 // Save the actual money for one appointment (dashboard only). This is
 // deliberately a separate admin endpoint: it validates the owner's
 // text on the server, updates payment fields only, and sends no email
@@ -1941,43 +2098,52 @@ app.post('/api/bookings/:id/payment', requireAdmin, async (req, res) => {
   if (!existing) return res.status(404).json({ error: 'Booking not found.' });
   if (existing.blocked || existing.status === 'cancelled')
     return res.status(400).json({ error: 'This appointment cannot have a payment.' });
-  const body = req.body || {};
-  const prefixes = ['payment', 'payment2'];
-  const hasAny = prefixes.some((prefix) =>
-    ['Text', 'Method', 'InteracName'].some((suffix) =>
-      Object.prototype.hasOwnProperty.call(body, prefix + suffix)));
-  if (!hasAny)
-    return res.status(400).json({ error: 'Enter a payment amount, type, or Interac name.' });
-  // Partial update by design: only fields actually sent are written,
-  // so saving one control can never wipe another. In particular, an
-  // Interac name stays stored if the type is switched away and back.
-  // The second (split) payment follows exactly the same rules.
-  const update = {};
-  for (const prefix of prefixes) {
-    if (Object.prototype.hasOwnProperty.call(body, `${prefix}Text`)) {
-      const payment = parsePaymentInput(body[`${prefix}Text`]);
-      if (!payment)
-        return res.status(400).json({ error: 'Enter an amount like 45, $45.50, or 47.5 Till.' });
-      update[`${prefix}Text`] = payment.paymentText;
-      update[`${prefix}Cents`] = payment.paymentCents;
-      update[`${prefix}Till`] = payment.paymentTill;
-    }
-    if (Object.prototype.hasOwnProperty.call(body, `${prefix}Method`)) {
-      const paymentMethod = parsePaymentMethod(body[`${prefix}Method`]);
-      if (paymentMethod === null)
-        return res.status(400).json({ error: 'Choose Till, Cash, Koho, Scotia, Interac, or Pending.' });
-      update[`${prefix}Method`] = paymentMethod;
-    }
-    if (Object.prototype.hasOwnProperty.call(body, `${prefix}InteracName`)) {
-      const paymentInteracName = parsePaymentInteracName(body[`${prefix}InteracName`]);
-      if (paymentInteracName === null)
-        return res.status(400).json({ error: `Interac name must be ${MAX_PAYMENT_INTERAC_NAME_LENGTH} characters or less.` });
-      update[`${prefix}InteracName`] = paymentInteracName;
-    }
-  }
+  const parsed = parsePaymentUpdate(req.body || {});
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const update = parsed.update;
   const row = await store.update(existing.id, update);
   if (!row) return res.status(404).json({ error: 'Booking not found.' });
   res.json(adminBooking(row));
+});
+
+// Manual entries (dashboard only): last-minute walk-in/call clients
+// recorded with just a name and money — no slot is blocked, no
+// phone/service/reminder/membership, only the Day total counts them.
+app.get('/api/manual-entries', requireAdmin, async (req, res) => {
+  res.json((await store.listManualEntries()).map(adminManualEntry));
+});
+app.post('/api/manual-entries', requireAdmin, async (req, res) => {
+  const date = (req.body || {}).date;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || ''))
+    return res.status(400).json({ error: 'Pick a date first.' });
+  const row = await store.insertManualEntry(date);
+  res.json(adminManualEntry(row));
+});
+app.post('/api/manual-entries/:id', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const update = {};
+  if (Object.prototype.hasOwnProperty.call(body, 'name')) {
+    if (typeof body.name !== 'string' || body.name.trim().length > 80)
+      return res.status(400).json({ error: 'Name must be 80 characters or less.' });
+    update.name = body.name.trim().replace(/\s+/g, ' ');
+  }
+  const hasPayment = ['payment', 'payment2'].some((prefix) =>
+    ['Text', 'Method', 'InteracName'].some((suffix) =>
+      Object.prototype.hasOwnProperty.call(body, prefix + suffix)));
+  if (hasPayment) {
+    const parsed = parsePaymentUpdate(body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    Object.assign(update, parsed.update);
+  }
+  if (!Object.keys(update).length)
+    return res.status(400).json({ error: 'Enter a name or payment.' });
+  const row = await store.updateManualEntry(req.params.id, update);
+  if (!row) return res.status(404).json({ error: 'Manual entry not found.' });
+  res.json(adminManualEntry(row));
+});
+app.post('/api/manual-entries/:id/delete', requireAdmin, async (req, res) => {
+  await store.deleteManualEntry(req.params.id);
+  res.json({ ok: true });
 });
 
 // Owner-edited Day total adjustments (dashboard only, admin-only).

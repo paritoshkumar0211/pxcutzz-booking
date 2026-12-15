@@ -271,6 +271,11 @@ function initSqlite() {
     payment_till INTEGER NOT NULL DEFAULT 0,
     payment_method TEXT NOT NULL DEFAULT '',
     payment_interac_name TEXT NOT NULL DEFAULT '',
+    payment2_text TEXT NOT NULL DEFAULT '',
+    payment2_cents INTEGER,
+    payment2_till INTEGER NOT NULL DEFAULT 0,
+    payment2_method TEXT NOT NULL DEFAULT '',
+    payment2_interac_name TEXT NOT NULL DEFAULT '',
     reminder_3h_sent INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   )`);
@@ -337,6 +342,23 @@ function initSqlite() {
     }
     if (!cols.includes('payment_interac_name')) {
       db.exec("ALTER TABLE bookings ADD COLUMN payment_interac_name TEXT NOT NULL DEFAULT ''");
+    }
+    // Split payment: a second amount/type beside the first (e.g.
+    // 35 Cash + 10 Pending for a $45 appointment).
+    if (!cols.includes('payment2_text')) {
+      db.exec("ALTER TABLE bookings ADD COLUMN payment2_text TEXT NOT NULL DEFAULT ''");
+    }
+    if (!cols.includes('payment2_cents')) {
+      db.exec('ALTER TABLE bookings ADD COLUMN payment2_cents INTEGER');
+    }
+    if (!cols.includes('payment2_till')) {
+      db.exec('ALTER TABLE bookings ADD COLUMN payment2_till INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!cols.includes('payment2_method')) {
+      db.exec("ALTER TABLE bookings ADD COLUMN payment2_method TEXT NOT NULL DEFAULT ''");
+    }
+    if (!cols.includes('payment2_interac_name')) {
+      db.exec("ALTER TABLE bookings ADD COLUMN payment2_interac_name TEXT NOT NULL DEFAULT ''");
     }
     // Migration: renewal-reminder flag on members (added with the
     // 1-month membership expiry). Tolerates tables created before it.
@@ -407,12 +429,12 @@ function initSqlite() {
         serviceId: 'service_id', serviceName: 'service_name', date: 'date',
         startMinutes: 'start_minutes', endMinutes: 'end_minutes',
         name: 'name', phone: 'phone', email: 'email', notes: 'notes', addons: 'addons',
-        paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name',
+        paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name',
       };
       const cols = [];
       const args = [];
       for (const [key, col] of Object.entries(map)) {
-        if (f[key] !== undefined) { cols.push(`${col} = ?`); args.push(key === 'addons' ? JSON.stringify(f.addons || []) : key === 'paymentTill' ? (f.paymentTill ? 1 : 0) : f[key]); }
+        if (f[key] !== undefined) { cols.push(`${col} = ?`); args.push(key === 'addons' ? JSON.stringify(f.addons || []) : (key === 'paymentTill' || key === 'payment2Till') ? (f[key] ? 1 : 0) : f[key]); }
       }
       if (f.resetReminder) cols.push('reminder_sent = 0', 'reminder_3h_sent = 0', 'email_reminder_sent = 0');
       if (cols.length) {
@@ -504,6 +526,11 @@ async function initTurso() {
     payment_till INTEGER NOT NULL DEFAULT 0,
     payment_method TEXT NOT NULL DEFAULT '',
     payment_interac_name TEXT NOT NULL DEFAULT '',
+    payment2_text TEXT NOT NULL DEFAULT '',
+    payment2_cents INTEGER,
+    payment2_till INTEGER NOT NULL DEFAULT 0,
+    payment2_method TEXT NOT NULL DEFAULT '',
+    payment2_interac_name TEXT NOT NULL DEFAULT '',
     reminder_3h_sent INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   )`);
@@ -567,6 +594,21 @@ async function initTurso() {
   }
   if (!names.includes('payment_interac_name')) {
     await client.execute("ALTER TABLE bookings ADD COLUMN payment_interac_name TEXT NOT NULL DEFAULT ''");
+  }
+  if (!names.includes('payment2_text')) {
+    await client.execute("ALTER TABLE bookings ADD COLUMN payment2_text TEXT NOT NULL DEFAULT ''");
+  }
+  if (!names.includes('payment2_cents')) {
+    await client.execute('ALTER TABLE bookings ADD COLUMN payment2_cents INTEGER');
+  }
+  if (!names.includes('payment2_till')) {
+    await client.execute('ALTER TABLE bookings ADD COLUMN payment2_till INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!names.includes('payment2_method')) {
+    await client.execute("ALTER TABLE bookings ADD COLUMN payment2_method TEXT NOT NULL DEFAULT ''");
+  }
+  if (!names.includes('payment2_interac_name')) {
+    await client.execute("ALTER TABLE bookings ADD COLUMN payment2_interac_name TEXT NOT NULL DEFAULT ''");
   }
   // Same renewal-reminder migration as the SQLite store.
   const memberCols = await client.execute('PRAGMA table_info(members)');
@@ -645,12 +687,12 @@ async function initTurso() {
         serviceId: 'service_id', serviceName: 'service_name', date: 'date',
         startMinutes: 'start_minutes', endMinutes: 'end_minutes',
         name: 'name', phone: 'phone', email: 'email', notes: 'notes', addons: 'addons',
-        paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name',
+        paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name',
       };
       const cols = [];
       const args = [];
       for (const [key, col] of Object.entries(map)) {
-        if (f[key] !== undefined) { cols.push(`${col} = ?`); args.push(key === 'addons' ? JSON.stringify(f.addons || []) : key === 'paymentTill' ? (f.paymentTill ? 1 : 0) : f[key]); }
+        if (f[key] !== undefined) { cols.push(`${col} = ?`); args.push(key === 'addons' ? JSON.stringify(f.addons || []) : (key === 'paymentTill' || key === 'payment2Till') ? (f[key] ? 1 : 0) : f[key]); }
       }
       if (f.resetReminder) cols.push('reminder_sent = 0', 'reminder_3h_sent = 0', 'email_reminder_sent = 0');
       if (cols.length) {
@@ -785,7 +827,7 @@ function initJsonFallback() {
         && b.startMinutes < r.endMinutes && b.endMinutes > r.startMinutes)) {
         throw new Error('booking clash');
       }
-      const row = { id: (rows.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), ...b, status: 'confirmed', emailSent: !!b.emailSent, createdAt: new Date().toISOString(), notes: b.notes || '', blocked: !!b.blocked, addons: parseStoredAddons(b.addons), paymentText: '', paymentCents: null, paymentTill: false, paymentMethod: '', paymentInteracName: '' };
+      const row = { id: (rows.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), ...b, status: 'confirmed', emailSent: !!b.emailSent, createdAt: new Date().toISOString(), notes: b.notes || '', blocked: !!b.blocked, addons: parseStoredAddons(b.addons), paymentText: '', paymentCents: null, paymentTill: false, paymentMethod: '', paymentInteracName: '', payment2Text: '', payment2Cents: null, payment2Till: false, payment2Method: '', payment2InteracName: '' };
       rows.push(row); flush(); return row;
     },
     confirm: (id) => {
@@ -822,7 +864,7 @@ function initJsonFallback() {
         && nextStart < r.endMinutes && nextEnd > r.startMinutes)) {
         throw new Error('booking clash');
       }
-      for (const k of ['serviceId', 'serviceName', 'date', 'startMinutes', 'endMinutes', 'name', 'phone', 'email', 'notes', 'addons', 'paymentText', 'paymentCents', 'paymentTill', 'paymentMethod', 'paymentInteracName']) {
+      for (const k of ['serviceId', 'serviceName', 'date', 'startMinutes', 'endMinutes', 'name', 'phone', 'email', 'notes', 'addons', 'paymentText', 'paymentCents', 'paymentTill', 'paymentMethod', 'paymentInteracName', 'payment2Text', 'payment2Cents', 'payment2Till', 'payment2Method', 'payment2InteracName']) {
         if (f[k] !== undefined) row[k] = f[k];
       }
       if (f.resetReminder) { row.reminderSent = false; row.reminder3hSent = false; row.emailReminderSent = false; }
@@ -968,6 +1010,11 @@ function norm(b) {
     paymentTill: !!(b.payment_till ?? b.paymentTill ?? 0),
     paymentMethod: b.payment_method ?? b.paymentMethod ?? '',
     paymentInteracName: b.payment_interac_name ?? b.paymentInteracName ?? '',
+    payment2Text: b.payment2_text ?? b.payment2Text ?? '',
+    payment2Cents: b.payment2_cents ?? b.payment2Cents ?? null,
+    payment2Till: !!(b.payment2_till ?? b.payment2Till ?? 0),
+    payment2Method: b.payment2_method ?? b.payment2Method ?? '',
+    payment2InteracName: b.payment2_interac_name ?? b.payment2InteracName ?? '',
     emailSent: !!(b.email_sent ?? b.emailSent),
     reminderSent: !!(b.reminder_sent ?? b.reminderSent),
     emailReminderSent: !!(b.email_reminder_sent ?? b.emailReminderSent),
@@ -1608,6 +1655,7 @@ function publicBooking(b) {
 // present in a public booking response or any public API.
 function adminBooking(b) {
   const paymentMethod = PAYMENT_METHODS.includes(b.paymentMethod) ? b.paymentMethod : '';
+  const payment2Method = PAYMENT_METHODS.includes(b.payment2Method) ? b.payment2Method : '';
   return {
     ...publicBooking(b),
     paymentText: b.paymentText || '',
@@ -1620,6 +1668,15 @@ function adminBooking(b) {
     paymentPending: paymentMethod === 'Pending',
     // Interac name is memory only and deliberately not parsed here.
     paymentTillEffective: !!b.paymentTill || paymentMethod === 'Till',
+    // Split payment: second amount/type beside the first, same rules
+    // (e.g. 35 Cash + 10 Pending, or the leftover on Koho/Interac/Till).
+    payment2Text: b.payment2Text || '',
+    payment2Cents: b.payment2Cents ?? null,
+    payment2Till: !!b.payment2Till,
+    payment2Method,
+    payment2InteracName: b.payment2InteracName || '',
+    payment2Pending: payment2Method === 'Pending',
+    payment2TillEffective: !!b.payment2Till || payment2Method === 'Till',
   };
 }
 
@@ -1885,32 +1942,38 @@ app.post('/api/bookings/:id/payment', requireAdmin, async (req, res) => {
   if (existing.blocked || existing.status === 'cancelled')
     return res.status(400).json({ error: 'This appointment cannot have a payment.' });
   const body = req.body || {};
-  const hasAmount = Object.prototype.hasOwnProperty.call(body, 'paymentText');
-  const hasMethod = Object.prototype.hasOwnProperty.call(body, 'paymentMethod');
-  const hasInteracName = Object.prototype.hasOwnProperty.call(body, 'paymentInteracName');
-  if (!hasAmount && !hasMethod && !hasInteracName)
+  const prefixes = ['payment', 'payment2'];
+  const hasAny = prefixes.some((prefix) =>
+    ['Text', 'Method', 'InteracName'].some((suffix) =>
+      Object.prototype.hasOwnProperty.call(body, prefix + suffix)));
+  if (!hasAny)
     return res.status(400).json({ error: 'Enter a payment amount, type, or Interac name.' });
   // Partial update by design: only fields actually sent are written,
   // so saving one control can never wipe another. In particular, an
   // Interac name stays stored if the type is switched away and back.
+  // The second (split) payment follows exactly the same rules.
   const update = {};
-  if (hasAmount) {
-    const payment = parsePaymentInput(body.paymentText);
-    if (!payment)
-      return res.status(400).json({ error: 'Enter an amount like 45, $45.50, or 47.5 Till.' });
-    Object.assign(update, payment);
-  }
-  if (hasMethod) {
-    const paymentMethod = parsePaymentMethod(body.paymentMethod);
-    if (paymentMethod === null)
-      return res.status(400).json({ error: 'Choose Till, Cash, Koho, Scotia, Interac, or Pending.' });
-    update.paymentMethod = paymentMethod;
-  }
-  if (hasInteracName) {
-    const paymentInteracName = parsePaymentInteracName(body.paymentInteracName);
-    if (paymentInteracName === null)
-      return res.status(400).json({ error: `Interac name must be ${MAX_PAYMENT_INTERAC_NAME_LENGTH} characters or less.` });
-    update.paymentInteracName = paymentInteracName;
+  for (const prefix of prefixes) {
+    if (Object.prototype.hasOwnProperty.call(body, `${prefix}Text`)) {
+      const payment = parsePaymentInput(body[`${prefix}Text`]);
+      if (!payment)
+        return res.status(400).json({ error: 'Enter an amount like 45, $45.50, or 47.5 Till.' });
+      update[`${prefix}Text`] = payment.paymentText;
+      update[`${prefix}Cents`] = payment.paymentCents;
+      update[`${prefix}Till`] = payment.paymentTill;
+    }
+    if (Object.prototype.hasOwnProperty.call(body, `${prefix}Method`)) {
+      const paymentMethod = parsePaymentMethod(body[`${prefix}Method`]);
+      if (paymentMethod === null)
+        return res.status(400).json({ error: 'Choose Till, Cash, Koho, Scotia, Interac, or Pending.' });
+      update[`${prefix}Method`] = paymentMethod;
+    }
+    if (Object.prototype.hasOwnProperty.call(body, `${prefix}InteracName`)) {
+      const paymentInteracName = parsePaymentInteracName(body[`${prefix}InteracName`]);
+      if (paymentInteracName === null)
+        return res.status(400).json({ error: `Interac name must be ${MAX_PAYMENT_INTERAC_NAME_LENGTH} characters or less.` });
+      update[`${prefix}InteracName`] = paymentInteracName;
+    }
   }
   const row = await store.update(existing.id, update);
   if (!row) return res.status(404).json({ error: 'Booking not found.' });

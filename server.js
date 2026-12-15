@@ -291,6 +291,8 @@ function initSqlite() {
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     date TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
+    time_text TEXT NOT NULL DEFAULT '',
+    start_minutes INTEGER,
     payment_text TEXT NOT NULL DEFAULT '',
     payment_cents INTEGER,
     payment_till INTEGER NOT NULL DEFAULT 0,
@@ -387,6 +389,15 @@ function initSqlite() {
     if (!memberCols.includes('prior_haircuts')) {
       db.exec('ALTER TABLE members ADD COLUMN prior_haircuts INTEGER NOT NULL DEFAULT 0');
     }
+    // Migration: optional written time on manual entries (owner,
+    // 2026-12-14) so a walk-in can sit in the day list at his time.
+    const manualCols = db.prepare('PRAGMA table_info(manual_entries)').all().map((c) => c.name);
+    if (!manualCols.includes('time_text')) {
+      db.exec("ALTER TABLE manual_entries ADD COLUMN time_text TEXT NOT NULL DEFAULT ''");
+    }
+    if (!manualCols.includes('start_minutes')) {
+      db.exec('ALTER TABLE manual_entries ADD COLUMN start_minutes INTEGER');
+    }
   } catch (e) {
     console.warn('reminder_sent migration skipped:', e.message);
   }
@@ -422,7 +433,7 @@ function initSqlite() {
       return db.prepare('SELECT * FROM manual_entries WHERE id = ?').get(r.lastInsertRowid);
     },
     updateManualEntry: (id, f) => {
-      const map = { name: 'name', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
+      const map = { name: 'name', timeText: 'time_text', startMinutes: 'start_minutes', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
       const sets = []; const vals = [];
       for (const [k, col] of Object.entries(map)) {
         if (f[k] !== undefined) { sets.push(`${col} = ?`); vals.push((k === 'paymentTill' || k === 'payment2Till') ? (f[k] ? 1 : 0) : f[k]); }
@@ -581,6 +592,8 @@ async function initTurso() {
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     date TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
+    time_text TEXT NOT NULL DEFAULT '',
+    start_minutes INTEGER,
     payment_text TEXT NOT NULL DEFAULT '',
     payment_cents INTEGER,
     payment_till INTEGER NOT NULL DEFAULT 0,
@@ -670,6 +683,15 @@ async function initTurso() {
   if (!memberCols.rows.map((c) => c.name).includes('prior_haircuts')) {
     await client.execute('ALTER TABLE members ADD COLUMN prior_haircuts INTEGER NOT NULL DEFAULT 0');
   }
+  // Same manual-entry written-time migration as the SQLite store.
+  const manualCols = await client.execute('PRAGMA table_info(manual_entries)');
+  const manualNames = manualCols.rows.map((c) => c.name);
+  if (!manualNames.includes('time_text')) {
+    await client.execute("ALTER TABLE manual_entries ADD COLUMN time_text TEXT NOT NULL DEFAULT ''");
+  }
+  if (!manualNames.includes('start_minutes')) {
+    await client.execute('ALTER TABLE manual_entries ADD COLUMN start_minutes INTEGER');
+  }
   for (const sql of BOOKING_CLASH_TRIGGERS) await client.execute(sql);
   const rowsOf = (r) => r.rows;
   return {
@@ -707,7 +729,7 @@ async function initTurso() {
       return row.rows[0];
     },
     updateManualEntry: async (id, f) => {
-      const map = { name: 'name', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
+      const map = { name: 'name', timeText: 'time_text', startMinutes: 'start_minutes', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
       const sets = []; const vals = [];
       for (const [k, col] of Object.entries(map)) {
         if (f[k] !== undefined) { sets.push(`${col} = ?`); vals.push((k === 'paymentTill' || k === 'payment2Till') ? (f[k] ? 1 : 0) : f[k]); }
@@ -902,13 +924,13 @@ function initJsonFallback() {
     },
     listManualEntries: () => [...manualEntries].sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.id - b.id),
     insertManualEntry: (date) => {
-      const row = { id: (manualEntries.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), date, name: '', paymentText: '', paymentCents: null, paymentTill: false, paymentMethod: '', paymentInteracName: '', payment2Text: '', payment2Cents: null, payment2Till: false, payment2Method: '', payment2InteracName: '', createdAt: new Date().toISOString() };
+      const row = { id: (manualEntries.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), date, name: '', timeText: '', startMinutes: null, paymentText: '', paymentCents: null, paymentTill: false, paymentMethod: '', paymentInteracName: '', payment2Text: '', payment2Cents: null, payment2Till: false, payment2Method: '', payment2InteracName: '', createdAt: new Date().toISOString() };
       manualEntries.push(row); flushManual(); return row;
     },
     updateManualEntry: (id, f) => {
       const row = manualEntries.find((r) => r.id === Number(id));
       if (!row) return null;
-      for (const k of ['name', 'paymentText', 'paymentCents', 'paymentTill', 'paymentMethod', 'paymentInteracName', 'payment2Text', 'payment2Cents', 'payment2Till', 'payment2Method', 'payment2InteracName']) {
+      for (const k of ['name', 'timeText', 'startMinutes', 'paymentText', 'paymentCents', 'paymentTill', 'paymentMethod', 'paymentInteracName', 'payment2Text', 'payment2Cents', 'payment2Till', 'payment2Method', 'payment2InteracName']) {
         if (f[k] !== undefined) row[k] = f[k];
       }
       flushManual(); return row;
@@ -1124,6 +1146,8 @@ function normManualEntry(b) {
   if (!b) return null;
   return {
     id: b.id, date: b.date, name: b.name || '',
+    timeText: b.time_text ?? b.timeText ?? '',
+    startMinutes: b.start_minutes ?? b.startMinutes ?? null,
     paymentText: b.payment_text ?? b.paymentText ?? '',
     paymentCents: b.payment_cents ?? b.paymentCents ?? null,
     paymentTill: !!(b.payment_till ?? b.paymentTill ?? 0),
@@ -1201,6 +1225,35 @@ function timeToMinutes(t) {
   if (/pm/i.test(m[3]) && h !== 12) h += 12;
   if (/am/i.test(m[3]) && h === 12) h = 0;
   return h * 60 + min;
+}
+
+// Owner-written manual-entry time. Accepts what he naturally types —
+// "5:30 PM", "5:30pm", "5.30", "530", "17:30", "5" — and normalizes
+// to the same "5:30 PM" the appointment rows show, with minutes for
+// sorting the row into the day list. No AM/PM means salon hours:
+// 9–11 is AM, 12–8 is PM. Blank clears the time. Null = invalid.
+function parseManualTime(value) {
+  if (typeof value !== 'string') return null;
+  const t = value.trim().toLowerCase().replace(/\s+/g, '');
+  if (!t) return { timeText: '', startMinutes: null };
+  const m = /^(\d{1,2})(?::(\d{2})|\.(\d{2})|(\d{2}))?(am|pm)?$/.exec(t);
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = Number(m[2] ?? m[3] ?? m[4] ?? 0);
+  if (min > 59) return null;
+  if (m[5]) {
+    if (h < 1 || h > 12) return null;
+    if (m[5] === 'pm' && h !== 12) h += 12;
+    if (m[5] === 'am' && h === 12) h = 0;
+  } else if (h > 12) {
+    if (h > 23) return null;
+  } else if (h >= 1 && h <= 8) {
+    h += 12;
+  } else if (h < 9) { // remaining valid hours: 9, 10, 11 AM and 12 PM
+    return null;
+  }
+  const startMinutes = h * 60 + min;
+  return { timeText: minutesToTime(startMinutes), startMinutes };
 }
 
 // Today's date (YYYY-MM-DD) in the salon timezone.
@@ -1797,9 +1850,9 @@ function paymentAdminFields(b) {
 function adminBooking(b) {
   return { ...publicBooking(b), ...paymentAdminFields(b) };
 }
-// Manual entry (name + money only, dashboard/admin only).
+// Manual entry (time + name + money, dashboard/admin only).
 function adminManualEntry(b) {
-  return { id: b.id, date: b.date, name: b.name || '', manual: true, ...paymentAdminFields(b) };
+  return { id: b.id, date: b.date, name: b.name || '', time: b.timeText ?? b.time_text ?? '', startMinutes: b.startMinutes ?? b.start_minutes ?? null, manual: true, ...paymentAdminFields(b) };
 }
 
 function requireAdmin(req, res, next) {
@@ -2127,6 +2180,13 @@ app.post('/api/manual-entries/:id', requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'Name must be 80 characters or less.' });
     update.name = body.name.trim().replace(/\s+/g, ' ');
   }
+  if (Object.prototype.hasOwnProperty.call(body, 'time')) {
+    const parsedTime = parseManualTime(body.time);
+    if (!parsedTime)
+      return res.status(400).json({ error: 'Write the time like 5:30 PM.' });
+    update.timeText = parsedTime.timeText;
+    update.startMinutes = parsedTime.startMinutes;
+  }
   const hasPayment = ['payment', 'payment2'].some((prefix) =>
     ['Text', 'Method', 'InteracName'].some((suffix) =>
       Object.prototype.hasOwnProperty.call(body, prefix + suffix)));
@@ -2136,7 +2196,7 @@ app.post('/api/manual-entries/:id', requireAdmin, async (req, res) => {
     Object.assign(update, parsed.update);
   }
   if (!Object.keys(update).length)
-    return res.status(400).json({ error: 'Enter a name or payment.' });
+    return res.status(400).json({ error: 'Enter a time, name, or payment.' });
   const row = await store.updateManualEntry(req.params.id, update);
   if (!row) return res.status(404).json({ error: 'Manual entry not found.' });
   res.json(adminManualEntry(row));

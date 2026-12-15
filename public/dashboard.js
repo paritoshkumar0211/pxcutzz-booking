@@ -8,6 +8,7 @@ const state = {
   adminToken: localStorage.getItem(TOKEN_KEY) || '',
   services: [],
   bookings: [],
+  manualEntries: [],
   members: [],
   blocked: new Set(),
   dayPaymentAdjustments: {}, // date -> adjustmentUnits (ten-thousandths)
@@ -123,7 +124,7 @@ function unlockDashboard() {
 async function loadAll() {
   showError('');
   try {
-    const [services, bookings, blocked, members, adjustments] = await Promise.all([
+    const [services, bookings, blocked, members, adjustments, manualEntries] = await Promise.all([
       api('/api/services'),
       api('/api/bookings'),
       api('/api/blocked-days'),
@@ -132,9 +133,11 @@ async function loadAll() {
       // must not break the whole dashboard. Null keeps whatever
       // adjustments are already loaded (empty on first load).
       api('/api/day-payment-adjustments').catch(() => null),
+      api('/api/manual-entries').catch(() => null),
     ]);
     state.services = services;
     state.bookings = bookings;
+    if (Array.isArray(manualEntries)) state.manualEntries = manualEntries;
     state.members = members;
     state.blocked = new Set(blocked.dates || []);
     if (adjustments && adjustments.adjustments && typeof adjustments.adjustments === 'object') {
@@ -675,7 +678,10 @@ function renderPaymentTotal(force) {
   // date (auto-refresh is already paused; a queued payment save
   // finishing must not wipe the input either).
   if (editingHere && !force && box.querySelector('.day-total-edit-input')) return;
-  const totals = calculateDayPayments(state.bookings.filter((b) => b.date === state.selectedDate));
+  const totals = calculateDayPayments([
+    ...state.bookings.filter((b) => b.date === state.selectedDate),
+    ...state.manualEntries.filter((b) => b.date === state.selectedDate),
+  ]);
   const adjustmentUnits = dayPaymentAdjustmentFor(state.selectedDate);
   const finalUnits = totals.totalUnits + adjustmentUnits;
   const show = totals.appointments > 0 || adjustmentUnits !== 0 || editingHere;
@@ -780,7 +786,7 @@ function renderPaymentTotal(force) {
     box.appendChild(err);
   }
 }
-function createPaymentField(b) {
+function createPaymentField(b, savePath, collection) {
   const wrap = document.createElement('div');
   wrap.className = 'payment-field';
   // Saves for this appointment are serialized, and each request sends
@@ -835,10 +841,10 @@ function createPaymentField(b) {
       feedback.className = 'payment-feedback';
       feedback.textContent = 'Saving…';
       try {
-        const saved = await api(`/api/bookings/${encodeURIComponent(b.id)}/payment`, {
+        const saved = await api(savePath || `/api/bookings/${encodeURIComponent(b.id)}/payment`, {
           method: 'POST', body: JSON.stringify({ [field]: submitted }),
         });
-        const row = state.bookings.find((x) => String(x.id) === String(b.id)) || b;
+        const row = (collection || state.bookings).find((x) => String(x.id) === String(b.id)) || b;
         row.paymentText = saved.paymentText || '';
         row.paymentCents = saved.paymentCents ?? null;
         row.paymentTill = !!saved.paymentTill;
@@ -942,6 +948,94 @@ function createPaymentField(b) {
   addPaymentGroup('payment2', 'Extra payment', 'Extra type');
   return wrap;
 }
+// Manual entry row: last-minute walk-in/call client recorded with
+// just a name and money. No time slot is blocked and no reminder is
+// sent; the payment (with split Extra) counts in the Day total.
+function manualEntryRow(entry) {
+  const tr = document.createElement('tr');
+  tr.className = 'row-manual';
+  tr.innerHTML = '<td></td><td></td><td></td><td></td><td></td><td></td>';
+  const tds = tr.querySelectorAll('td');
+  tds[0].textContent = 'Manual';
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.className = 'payment-input manual-name-input';
+  nameInput.placeholder = 'Name';
+  nameInput.autocomplete = 'off';
+  nameInput.maxLength = 80;
+  nameInput.value = entry.name || '';
+  nameInput.dataset.savedValue = nameInput.value;
+  nameInput.setAttribute('aria-label', 'Manual entry name');
+  async function saveName() {
+    if (nameInput.value === nameInput.dataset.savedValue) {
+      delete nameInput.dataset.dirty; return;
+    }
+    nameInput.dataset.saving = '1';
+    try {
+      const saved = await api(`/api/manual-entries/${encodeURIComponent(entry.id)}`, {
+        method: 'POST', body: JSON.stringify({ name: nameInput.value }),
+      });
+      entry.name = saved.name || '';
+      nameInput.dataset.savedValue = entry.name;
+      if (nameInput.value.trim() === entry.name) {
+        nameInput.value = entry.name;
+        delete nameInput.dataset.dirty;
+      }
+    } catch (e) {
+      nameInput.dataset.dirty = '1';
+      showError(e.message);
+    } finally {
+      delete nameInput.dataset.saving;
+    }
+  }
+  nameInput.addEventListener('input', () => {
+    if (nameInput.value === nameInput.dataset.savedValue) delete nameInput.dataset.dirty;
+    else nameInput.dataset.dirty = '1';
+  });
+  nameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); saveName(); }
+  });
+  nameInput.addEventListener('blur', saveName);
+  tds[1].appendChild(nameInput);
+  tds[2].textContent = 'Manual entry';
+  tds[3].textContent = '—';
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'row-action danger';
+  delBtn.textContent = 'Delete';
+  delBtn.onclick = async () => {
+    if ((entry.name || entry.paymentText || entry.payment2Text)
+      && !window.confirm('Delete this manual entry?')) return;
+    delBtn.disabled = true;
+    try {
+      await api(`/api/manual-entries/${encodeURIComponent(entry.id)}/delete`, { method: 'POST', body: '{}' });
+      state.manualEntries = state.manualEntries.filter((x) => String(x.id) !== String(entry.id));
+      renderDayDetail();
+    } catch (e) {
+      delBtn.disabled = false;
+      showError(e.message);
+    }
+  };
+  tds[4].classList.add('dash-actions');
+  tds[4].appendChild(delBtn);
+  tds[5].appendChild(createPaymentField(
+    entry, `/api/manual-entries/${encodeURIComponent(entry.id)}`, state.manualEntries));
+  return tr;
+}
+async function addManualEntry() {
+  try {
+    const entry = await api('/api/manual-entries', {
+      method: 'POST', body: JSON.stringify({ date: state.selectedDate }),
+    });
+    state.manualEntries.push(entry);
+    renderDayDetail();
+    const inputs = document.querySelectorAll('.manual-name-input');
+    const last = inputs[inputs.length - 1];
+    if (last) last.focus();
+  } catch (e) {
+    showError(e.message);
+  }
+}
 function renderDayDetail() {
   const ds = state.selectedDate;
   // Cancelled appointments are not shown at all — once cancelled, the
@@ -991,10 +1085,12 @@ function renderDayDetail() {
   }
   const showLunch = !isTuesday && !isBlocked;
 
+  const manualRows = state.manualEntries.filter((b) => b.date === ds);
   const tbody = $('dayRows');
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="muted">${isTuesday ? 'Closed on Tuesdays.' : isBlocked ? 'Day blocked — no bookings.' : 'No bookings yet.'}</td></tr>`;
+    tbody.innerHTML = manualRows.length ? '' : `<tr><td colspan="6" class="muted">${isTuesday ? 'Closed on Tuesdays.' : isBlocked ? 'Day blocked — no bookings.' : 'No bookings yet.'}</td></tr>`;
     if (showLunch) tbody.appendChild(lunchRow());
+    manualRows.forEach((entry) => tbody.appendChild(manualEntryRow(entry)));
     renderPaymentTotal();
     return;
   }
@@ -1122,6 +1218,7 @@ function renderDayDetail() {
   });
   // No booking at/after 2:30 PM — the lunch row goes at the end.
   if (showLunch && !lunchInserted) tbody.appendChild(lunchRow());
+  manualRows.forEach((entry) => tbody.appendChild(manualEntryRow(entry)));
   renderPaymentTotal();
 }
 
@@ -1691,6 +1788,7 @@ $('blockTimeForm').addEventListener('submit', submitBlockTime);
 $('blockDuration').addEventListener('input', () => syncDurationQuickButtons('blockDuration'));
 $('blockDuration').addEventListener('change', () => { syncDurationQuickButtons('blockDuration'); loadBlockSlots(); });
 $('addBookingBtn').onclick = showAddForm;
+$('addManualBtn').onclick = addManualEntry;
 $('cancelAddBtn').onclick = hideAddForm;
 $('addBookingForm').addEventListener('submit', submitAddBooking);
 $('addService').addEventListener('change', () => { renderAddonOptions('add'); loadAddSlots(); });

@@ -532,21 +532,32 @@ function calculateDayPayments(rows) {
   let pendingEnteredUnits = 0;
   let pendingIncludedUnits = 0;
   clients.forEach((b) => {
-    const isPending = typeof b.paymentPending === 'boolean'
-      ? b.paymentPending : b.paymentMethod === 'Pending';
-    const isTill = typeof b.paymentTillEffective === 'boolean'
-      ? b.paymentTillEffective : (!!b.paymentTill || b.paymentMethod === 'Till');
-    if (isPending) pending++;
-    if (!Number.isInteger(b.paymentCents)) return;
-    filled++;
-    const includedUnits = b.paymentCents * (isTill ? 95 : 100);
-    if (isTill) tillUnits += includedUnits;
-    else cashUnits += includedUnits;
-    if (isPending) {
-      pendingWithAmount++;
-      pendingEnteredUnits += b.paymentCents * 100;
-      pendingIncludedUnits += includedUnits;
-    }
+    // First payment plus the split/second payment beside it (e.g.
+    // 35 Cash + 10 Pending): both count, each with its own type.
+    const parts = ['payment', 'payment2'].map((prefix) => ({
+      cents: b[`${prefix}Cents`],
+      isPending: typeof b[`${prefix}Pending`] === 'boolean'
+        ? b[`${prefix}Pending`] : b[`${prefix}Method`] === 'Pending',
+      isTill: typeof b[`${prefix}TillEffective`] === 'boolean'
+        ? b[`${prefix}TillEffective`] : (!!b[`${prefix}Till`] || b[`${prefix}Method`] === 'Till'),
+    }));
+    if (parts.some((part) => part.isPending)) pending++;
+    let appointmentFilled = false;
+    let appointmentPendingWithAmount = false;
+    parts.forEach((part) => {
+      if (!Number.isInteger(part.cents)) return;
+      appointmentFilled = true;
+      const includedUnits = part.cents * (part.isTill ? 95 : 100);
+      if (part.isTill) tillUnits += includedUnits;
+      else cashUnits += includedUnits;
+      if (part.isPending) {
+        appointmentPendingWithAmount = true;
+        pendingEnteredUnits += part.cents * 100;
+        pendingIncludedUnits += includedUnits;
+      }
+    });
+    if (appointmentFilled) filled++;
+    if (appointmentPendingWithAmount) pendingWithAmount++;
   });
   return {
     cashUnits, tillUnits, totalUnits: cashUnits + tillUnits,
@@ -776,7 +787,7 @@ function createPaymentField(b) {
   // only its own field. Changing the dropdown while the amount or
   // Interac name is saving (or the reverse) cannot wipe another field.
   let saveQueue = Promise.resolve();
-  function addPaymentControl({ field, labelText, className, placeholder, title, value, maxLength, options, onValue }) {
+  function addPaymentControl({ parent, field, labelText, className, placeholder, title, value, maxLength, options, onValue }) {
     const controlWrap = document.createElement('div');
     controlWrap.className = 'payment-control';
     const label = document.createElement('label');
@@ -811,7 +822,7 @@ function createPaymentField(b) {
     feedback.className = 'payment-feedback';
     feedback.setAttribute('aria-live', 'polite');
     controlWrap.appendChild(feedback);
-    wrap.appendChild(controlWrap);
+    (parent || wrap).appendChild(controlWrap);
 
     async function savePaymentNow() {
       const submitted = input.value;
@@ -835,6 +846,13 @@ function createPaymentField(b) {
         row.paymentInteracName = saved.paymentInteracName || '';
         row.paymentPending = !!saved.paymentPending;
         row.paymentTillEffective = !!saved.paymentTillEffective;
+        row.payment2Text = saved.payment2Text || '';
+        row.payment2Cents = saved.payment2Cents ?? null;
+        row.payment2Till = !!saved.payment2Till;
+        row.payment2Method = saved.payment2Method || '';
+        row.payment2InteracName = saved.payment2InteracName || '';
+        row.payment2Pending = !!saved.payment2Pending;
+        row.payment2TillEffective = !!saved.payment2TillEffective;
         input.dataset.savedValue = saved[field] || '';
         if (input.value === submitted) {
           input.value = input.dataset.savedValue;
@@ -887,28 +905,41 @@ function createPaymentField(b) {
     return { input, wrap: controlWrap };
   }
 
-  addPaymentControl({
-    field: 'paymentText', labelText: 'Payment', className: 'payment-amount-input',
-    placeholder: '$', title: 'Actual payment amount — for example 45 or 47.5',
-    value: b.paymentText,
-  });
-  let methodControl;
-  let interacControl;
-  function updateInteracNameVisibility() {
-    if (interacControl && methodControl)
-      interacControl.wrap.classList.toggle('hidden', methodControl.input.value !== 'Interac');
+  // Two payment groups side by side: the first payment, and beside
+  // it a second one for a split (e.g. 35 Cash + 10 Pending, or the
+  // leftover on Koho, Interac, or Till). Same dropdown, same rules.
+  function addPaymentGroup(prefix, amountLabel, typeLabel) {
+    const group = document.createElement('div');
+    group.className = 'payment-group';
+    wrap.appendChild(group);
+    addPaymentControl({
+      parent: group,
+      field: `${prefix}Text`, labelText: amountLabel, className: 'payment-amount-input',
+      placeholder: '$', title: 'Actual payment amount — for example 45 or 47.5',
+      value: b[`${prefix}Text`],
+    });
+    let methodControl;
+    let interacControl;
+    function updateInteracNameVisibility() {
+      if (interacControl && methodControl)
+        interacControl.wrap.classList.toggle('hidden', methodControl.input.value !== 'Interac');
+    }
+    methodControl = addPaymentControl({
+      parent: group,
+      field: `${prefix}Method`, labelText: typeLabel, className: 'payment-method-select',
+      title: 'Till, Cash, Koho, Scotia, Interac, or Pending',
+      value: b[`${prefix}Method`], options: PAYMENT_METHODS, onValue: updateInteracNameVisibility,
+    });
+    interacControl = addPaymentControl({
+      parent: group,
+      field: `${prefix}InteracName`, labelText: 'Interac name', className: 'payment-interac-name-input',
+      placeholder: 'Interac name', title: 'Name for this Interac payment',
+      value: b[`${prefix}InteracName`], maxLength: 80,
+    });
+    updateInteracNameVisibility();
   }
-  methodControl = addPaymentControl({
-    field: 'paymentMethod', labelText: 'Payment type', className: 'payment-method-select',
-    title: 'Till, Cash, Koho, Scotia, Interac, or Pending',
-    value: b.paymentMethod, options: PAYMENT_METHODS, onValue: updateInteracNameVisibility,
-  });
-  interacControl = addPaymentControl({
-    field: 'paymentInteracName', labelText: 'Interac name', className: 'payment-interac-name-input',
-    placeholder: 'Interac name', title: 'Name for this Interac payment',
-    value: b.paymentInteracName, maxLength: 80,
-  });
-  updateInteracNameVisibility();
+  addPaymentGroup('payment', 'Payment', 'Payment type');
+  addPaymentGroup('payment2', 'Extra payment', 'Extra type');
   return wrap;
 }
 function renderDayDetail() {

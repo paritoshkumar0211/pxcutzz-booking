@@ -1422,9 +1422,21 @@ function parseBlockDuration(value) {
 // otherwise the owner can never re-pick the booking's current slot
 // (or move to a time that only clashes with the booking itself),
 // especially after changing the service.
+// Owner rule (2026-12-16): a manual entry with a written time is a
+// real booking of that time — it must not show as available online.
+// Manual entries have no service/duration, so each blocks 45 minutes
+// (the salon's standard Haircut & Beard length) from its written time.
+const MANUAL_BLOCK_MINUTES = 45;
+async function manualOccupancies(dateStr) {
+  const rows = await store.listManualEntries();
+  return rows
+    .filter((m) => m.date === dateStr && m.startMinutes !== null && m.startMinutes !== undefined)
+    .map((m) => ({ startMinutes: m.startMinutes, endMinutes: m.startMinutes + MANUAL_BLOCK_MINUTES }));
+}
+
 async function availableSlots(service, dateStr, excludeId, ownerGrid = false) {
   if (weekdayOf(dateStr) === CLOSED_WEEKDAY) return [];
-  const taken = await store.listOnDate(dateStr);
+  const taken = [...(await store.listOnDate(dateStr)), ...(await manualOccupancies(dateStr))];
   const D = service.duration;
   const strictPublicGrid = !ownerGrid && !['d-tan', 'scrub', 'blocked'].includes(service.id);
   // D is the TOTAL duration including extras. The non-strict step is
@@ -1997,7 +2009,8 @@ app.post('/api/bookings', async (req, res) => {
 
   const endMinutes = startMinutes + apptDuration;
   const dayBookings = await store.listOnDate(date);
-  const clash = dayBookings.some((b) => startMinutes < b.endMinutes && endMinutes > b.startMinutes);
+  const clash = [...dayBookings, ...(await manualOccupancies(date))]
+    .some((b) => startMinutes < b.endMinutes && endMinutes > b.startMinutes);
   if (clash) return res.status(409).json({ error: 'Sorry, that time was just taken. Please pick another slot.' });
   // One booking per phone number per day, same service only
   // (owner's rule, 2026-11-17; exception 2026-11-18): the same number
@@ -2348,7 +2361,7 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
   const endMinutes = startMinutes + apptDuration;
-  const clash = (await store.listOnDate(newDate)).some((b) =>
+  const clash = [...(await store.listOnDate(newDate)), ...(await manualOccupancies(newDate))].some((b) =>
     String(b.id) !== String(existing.id) && startMinutes < b.endMinutes && endMinutes > b.startMinutes);
   if (clash) return res.status(409).json({ error: 'That time is already taken. Please pick another slot.' });
   // One booking per phone number per day, same service only

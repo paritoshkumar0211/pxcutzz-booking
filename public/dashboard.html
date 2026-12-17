@@ -156,7 +156,10 @@
         <thead><tr><th>Time</th><th>Customer</th><th>Service</th><th>Phone</th><th></th><th>Payment</th></tr></thead>
         <tbody id="dayRows"><tr><td colspan="6" class="muted">No bookings yet.</td></tr></tbody>
       </table>
-      <div id="dayPaymentTotal" class="payment-total hidden" aria-live="polite"></div>
+      <div class="payment-totals-row">
+        <div id="dayPaymentTotal" class="payment-total hidden" aria-live="polite"></div>
+        <div id="monthPaymentTotal" class="payment-total payment-month-box hidden" aria-live="polite"></div>
+      </div>
     </section>
 
     <section class="members-section" id="membersSection">

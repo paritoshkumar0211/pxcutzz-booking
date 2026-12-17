@@ -727,6 +727,37 @@ function renderPaymentTotal(force) {
     }
   }
   box.appendChild(header);
+  // Month-to-date total (owner, 2026-12-17): under the Day total,
+  // the sum of every day's final total from the 1st of the selected
+  // month up to the selected day — same rules as each Day total
+  // (Till after 5%, Pending included, manual entries and edited
+  // Day-total adjustments included).
+  {
+    const monthPrefix = state.selectedDate.slice(0, 8); // YYYY-MM-
+    const byDate = {};
+    [...state.bookings, ...state.manualEntries].forEach((b) => {
+      if (b.date && b.date.startsWith(monthPrefix) && b.date <= state.selectedDate) {
+        (byDate[b.date] = byDate[b.date] || []).push(b);
+      }
+    });
+    let monthUnits = 0;
+    Object.entries(byDate).forEach(([date, rows]) => {
+      monthUnits += calculateDayPayments(rows).totalUnits + dayPaymentAdjustmentFor(date);
+    });
+    // Adjustments on days with no rows still count.
+    Object.keys(state.dayPaymentAdjustments).forEach((date) => {
+      if (date.startsWith(monthPrefix) && date <= state.selectedDate && !byDate[date]) {
+        monthUnits += dayPaymentAdjustmentFor(date);
+      }
+    });
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const monthName = monthNames[Number(state.selectedDate.slice(5, 7)) - 1];
+    const dayNum = Number(state.selectedDate.slice(8, 10));
+    const monthLine = document.createElement('div');
+    monthLine.className = 'payment-month-total';
+    monthLine.textContent = `Month total (${monthName} 1–${dayNum}): ${formatPaymentUnits(monthUnits)}`;
+    box.appendChild(monthLine);
+  }
   if (editingHere) {
     const row = document.createElement('div');
     row.className = 'payment-total-edit-row';

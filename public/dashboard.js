@@ -691,7 +691,11 @@ function renderPaymentTotal(force) {
   const show = totals.appointments > 0 || adjustmentUnits !== 0 || editingHere;
   box.classList.toggle('hidden', !show);
   box.innerHTML = '';
-  if (!show) return;
+  if (!show) {
+    const monthBox = $('monthPaymentTotal');
+    if (monthBox) { monthBox.classList.add('hidden'); monthBox.innerHTML = ''; }
+    return;
+  }
   const header = document.createElement('div');
   header.className = 'payment-total-header';
   const main = document.createElement('div');
@@ -753,10 +757,19 @@ function renderPaymentTotal(force) {
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const monthName = monthNames[Number(state.selectedDate.slice(5, 7)) - 1];
     const dayNum = Number(state.selectedDate.slice(8, 10));
-    const monthLine = document.createElement('div');
-    monthLine.className = 'payment-month-total';
-    monthLine.textContent = `Month total (${monthName} 1–${dayNum}): ${formatPaymentUnits(monthUnits)}`;
-    box.appendChild(monthLine);
+    const monthBox = $('monthPaymentTotal');
+    if (monthBox) {
+      monthBox.classList.remove('hidden');
+      monthBox.innerHTML = '';
+      const monthLabel = document.createElement('div');
+      monthLabel.className = 'payment-month-label';
+      monthLabel.textContent = `Month total (${monthName} 1–${dayNum})`;
+      const monthValue = document.createElement('div');
+      monthValue.className = 'payment-month-total';
+      monthValue.textContent = formatPaymentUnits(monthUnits);
+      monthBox.appendChild(monthLabel);
+      monthBox.appendChild(monthValue);
+    }
   }
   if (editingHere) {
     const row = document.createElement('div');

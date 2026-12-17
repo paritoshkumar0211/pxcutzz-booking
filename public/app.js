@@ -304,6 +304,18 @@ $('phoneInput').addEventListener('input', () => {
   clearTimeout(memberCheckTimer);
   memberCheckTimer = setTimeout(updateJoinVisibility, 500);
 });
+// Save details as they type too (owner, 2026-12-17): whoever fills
+// the form once should never have to fill it again on this phone,
+// even if they leave before finishing the booking.
+['nameInput', 'phoneInput', 'emailInput'].forEach((id) => {
+  $(id).addEventListener('input', () => {
+    rememberClientDetails({
+      name: $('nameInput').value.trim(),
+      phone: $('phoneInput').value.trim(),
+      email: $('emailInput').value.trim(),
+    });
+  });
+});
 
 restoreClientDetails();
 loadServices();

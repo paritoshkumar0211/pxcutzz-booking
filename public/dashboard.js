@@ -1049,7 +1049,39 @@ function manualEntryRow(entry) {
   });
   nameInput.addEventListener('blur', saveName);
   tds[1].appendChild(nameInput);
-  tds[2].textContent = 'Manual entry';
+  // Service picker (owner, 2026-12-16): he selects what the walk-in
+  // is getting, and that service's length is how long the written
+  // time stays blocked online. No service picked = 45 minutes.
+  const serviceSelect = document.createElement('select');
+  serviceSelect.className = 'payment-input manual-name-input manual-service-select';
+  serviceSelect.setAttribute('aria-label', 'Manual entry service');
+  const noneOpt = document.createElement('option');
+  noneOpt.value = '';
+  noneOpt.textContent = 'Select service';
+  serviceSelect.appendChild(noneOpt);
+  state.services.forEach((sv) => {
+    const opt = document.createElement('option');
+    opt.value = sv.id;
+    opt.textContent = sv.name;
+    serviceSelect.appendChild(opt);
+  });
+  serviceSelect.value = entry.serviceId || '';
+  serviceSelect.addEventListener('change', async () => {
+    serviceSelect.dataset.saving = '1';
+    try {
+      const saved = await api(`/api/manual-entries/${encodeURIComponent(entry.id)}`, {
+        method: 'POST', body: JSON.stringify({ serviceId: serviceSelect.value }),
+      });
+      entry.serviceId = saved.serviceId || '';
+      serviceSelect.value = entry.serviceId;
+    } catch (e) {
+      serviceSelect.value = entry.serviceId || '';
+      showError(e.message);
+    } finally {
+      delete serviceSelect.dataset.saving;
+    }
+  });
+  tds[2].appendChild(serviceSelect);
   tds[3].textContent = '—';
   const delBtn = document.createElement('button');
   delBtn.type = 'button';

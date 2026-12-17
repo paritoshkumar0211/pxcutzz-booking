@@ -298,6 +298,7 @@ function initSqlite() {
     name TEXT NOT NULL DEFAULT '',
     time_text TEXT NOT NULL DEFAULT '',
     start_minutes INTEGER,
+    service_id TEXT NOT NULL DEFAULT '',
     payment_text TEXT NOT NULL DEFAULT '',
     payment_cents INTEGER,
     payment_till INTEGER NOT NULL DEFAULT 0,
@@ -403,6 +404,9 @@ function initSqlite() {
     if (!manualCols.includes('start_minutes')) {
       db.exec('ALTER TABLE manual_entries ADD COLUMN start_minutes INTEGER');
     }
+    if (!manualCols.includes('service_id')) {
+      db.exec("ALTER TABLE manual_entries ADD COLUMN service_id TEXT NOT NULL DEFAULT ''");
+    }
   } catch (e) {
     console.warn('reminder_sent migration skipped:', e.message);
   }
@@ -438,7 +442,7 @@ function initSqlite() {
       return db.prepare('SELECT * FROM manual_entries WHERE id = ?').get(r.lastInsertRowid);
     },
     updateManualEntry: (id, f) => {
-      const map = { name: 'name', timeText: 'time_text', startMinutes: 'start_minutes', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
+      const map = { name: 'name', timeText: 'time_text', startMinutes: 'start_minutes', serviceId: 'service_id', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
       const sets = []; const vals = [];
       for (const [k, col] of Object.entries(map)) {
         if (f[k] !== undefined) { sets.push(`${col} = ?`); vals.push((k === 'paymentTill' || k === 'payment2Till') ? (f[k] ? 1 : 0) : f[k]); }
@@ -599,6 +603,7 @@ async function initTurso() {
     name TEXT NOT NULL DEFAULT '',
     time_text TEXT NOT NULL DEFAULT '',
     start_minutes INTEGER,
+    service_id TEXT NOT NULL DEFAULT '',
     payment_text TEXT NOT NULL DEFAULT '',
     payment_cents INTEGER,
     payment_till INTEGER NOT NULL DEFAULT 0,
@@ -697,6 +702,9 @@ async function initTurso() {
   if (!manualNames.includes('start_minutes')) {
     await client.execute('ALTER TABLE manual_entries ADD COLUMN start_minutes INTEGER');
   }
+  if (!manualNames.includes('service_id')) {
+    await client.execute("ALTER TABLE manual_entries ADD COLUMN service_id TEXT NOT NULL DEFAULT ''");
+  }
   for (const sql of BOOKING_CLASH_TRIGGERS) await client.execute(sql);
   const rowsOf = (r) => r.rows;
   return {
@@ -734,7 +742,7 @@ async function initTurso() {
       return row.rows[0];
     },
     updateManualEntry: async (id, f) => {
-      const map = { name: 'name', timeText: 'time_text', startMinutes: 'start_minutes', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
+      const map = { name: 'name', timeText: 'time_text', startMinutes: 'start_minutes', serviceId: 'service_id', paymentText: 'payment_text', paymentCents: 'payment_cents', paymentTill: 'payment_till', paymentMethod: 'payment_method', paymentInteracName: 'payment_interac_name', payment2Text: 'payment2_text', payment2Cents: 'payment2_cents', payment2Till: 'payment2_till', payment2Method: 'payment2_method', payment2InteracName: 'payment2_interac_name' };
       const sets = []; const vals = [];
       for (const [k, col] of Object.entries(map)) {
         if (f[k] !== undefined) { sets.push(`${col} = ?`); vals.push((k === 'paymentTill' || k === 'payment2Till') ? (f[k] ? 1 : 0) : f[k]); }
@@ -929,13 +937,13 @@ function initJsonFallback() {
     },
     listManualEntries: () => [...manualEntries].sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.id - b.id),
     insertManualEntry: (date) => {
-      const row = { id: (manualEntries.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), date, name: '', timeText: '', startMinutes: null, paymentText: '', paymentCents: null, paymentTill: false, paymentMethod: '', paymentInteracName: '', payment2Text: '', payment2Cents: null, payment2Till: false, payment2Method: '', payment2InteracName: '', createdAt: new Date().toISOString() };
+      const row = { id: (manualEntries.reduce((m, r) => Math.max(m, r.id || 0), 0) + 1), date, name: '', timeText: '', startMinutes: null, serviceId: '', paymentText: '', paymentCents: null, paymentTill: false, paymentMethod: '', paymentInteracName: '', payment2Text: '', payment2Cents: null, payment2Till: false, payment2Method: '', payment2InteracName: '', createdAt: new Date().toISOString() };
       manualEntries.push(row); flushManual(); return row;
     },
     updateManualEntry: (id, f) => {
       const row = manualEntries.find((r) => r.id === Number(id));
       if (!row) return null;
-      for (const k of ['name', 'timeText', 'startMinutes', 'paymentText', 'paymentCents', 'paymentTill', 'paymentMethod', 'paymentInteracName', 'payment2Text', 'payment2Cents', 'payment2Till', 'payment2Method', 'payment2InteracName']) {
+      for (const k of ['name', 'timeText', 'startMinutes', 'serviceId', 'paymentText', 'paymentCents', 'paymentTill', 'paymentMethod', 'paymentInteracName', 'payment2Text', 'payment2Cents', 'payment2Till', 'payment2Method', 'payment2InteracName']) {
         if (f[k] !== undefined) row[k] = f[k];
       }
       flushManual(); return row;
@@ -1153,6 +1161,7 @@ function normManualEntry(b) {
     id: b.id, date: b.date, name: b.name || '',
     timeText: b.time_text ?? b.timeText ?? '',
     startMinutes: b.start_minutes ?? b.startMinutes ?? null,
+    serviceId: b.service_id ?? b.serviceId ?? '',
     paymentText: b.payment_text ?? b.paymentText ?? '',
     paymentCents: b.payment_cents ?? b.paymentCents ?? null,
     paymentTill: !!(b.payment_till ?? b.paymentTill ?? 0),
@@ -1431,7 +1440,11 @@ async function manualOccupancies(dateStr) {
   const rows = await store.listManualEntries();
   return rows
     .filter((m) => m.date === dateStr && m.startMinutes !== null && m.startMinutes !== undefined)
-    .map((m) => ({ startMinutes: m.startMinutes, endMinutes: m.startMinutes + MANUAL_BLOCK_MINUTES }));
+    .map((m) => {
+      const svc = SERVICES.find((sv) => sv.id === m.serviceId);
+      const dur = svc ? svc.duration : MANUAL_BLOCK_MINUTES;
+      return { startMinutes: m.startMinutes, endMinutes: m.startMinutes + dur };
+    });
 }
 
 async function availableSlots(service, dateStr, excludeId, ownerGrid = false) {
@@ -1869,7 +1882,7 @@ function adminBooking(b) {
 }
 // Manual entry (time + name + money, dashboard/admin only).
 function adminManualEntry(b) {
-  return { id: b.id, date: b.date, name: b.name || '', time: b.timeText ?? b.time_text ?? '', startMinutes: b.startMinutes ?? b.start_minutes ?? null, manual: true, ...paymentAdminFields(b) };
+  return { id: b.id, date: b.date, name: b.name || '', time: b.timeText ?? b.time_text ?? '', startMinutes: b.startMinutes ?? b.start_minutes ?? null, serviceId: b.serviceId ?? b.service_id ?? '', manual: true, ...paymentAdminFields(b) };
 }
 
 function secretEquals(given, expected) {
@@ -2223,6 +2236,11 @@ app.post('/api/manual-entries/:id', requireAdmin, async (req, res) => {
     update.timeText = parsedTime.timeText;
     update.startMinutes = parsedTime.startMinutes;
   }
+  if (Object.prototype.hasOwnProperty.call(body, 'serviceId')) {
+    if (body.serviceId !== '' && !SERVICES.some((sv) => sv.id === body.serviceId))
+      return res.status(400).json({ error: 'Pick a service from the list.' });
+    update.serviceId = body.serviceId;
+  }
   const hasPayment = ['payment', 'payment2'].some((prefix) =>
     ['Text', 'Method', 'InteracName'].some((suffix) =>
       Object.prototype.hasOwnProperty.call(body, prefix + suffix)));
@@ -2232,7 +2250,7 @@ app.post('/api/manual-entries/:id', requireAdmin, async (req, res) => {
     Object.assign(update, parsed.update);
   }
   if (!Object.keys(update).length)
-    return res.status(400).json({ error: 'Enter a time, name, or payment.' });
+    return res.status(400).json({ error: 'Enter a time, name, service, or payment.' });
   const row = await store.updateManualEntry(req.params.id, update);
   if (!row) return res.status(404).json({ error: 'Manual entry not found.' });
   res.json(adminManualEntry(row));

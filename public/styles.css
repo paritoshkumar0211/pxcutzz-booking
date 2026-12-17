@@ -151,6 +151,7 @@ footer a { color:#e8ddc2; }
 .manual-name-input::placeholder { color:var(--muted); font-weight:400; }
 .manual-name-input:focus { outline:1px solid var(--accent-light); outline-offset:2px; background:#fff !important; }
 .manual-time-input { width:86px !important; }
+.manual-service-select { width:170px !important; cursor:pointer; }
 .payment-feedback { font-size:11px; color:var(--ok); min-height:16px; margin-top:2px; max-width:126px; }
 .payment-feedback.error { color:#991b1b; font-weight:700; }
 .payment-total { margin-top:14px; border:2px solid var(--accent-light); background:#fbf6ea; border-radius:12px; padding:14px 16px; }

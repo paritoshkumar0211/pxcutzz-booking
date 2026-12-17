@@ -156,6 +156,7 @@ footer a { color:#e8ddc2; }
 .payment-feedback.error { color:#991b1b; font-weight:700; }
 .payment-total { margin-top:14px; border:2px solid var(--accent-light); background:#fbf6ea; border-radius:12px; padding:14px 16px; }
 .payment-day-total { font-size:22px; font-weight:900; color:var(--accent); }
+.payment-month-total { font-size:17px; font-weight:800; color:var(--accent); margin-top:4px; }
 .payment-total-detail { font-size:14px; font-weight:700; margin-top:3px; }
 .payment-total-header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .payment-total-edit-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:8px; }

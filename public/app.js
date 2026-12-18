@@ -273,7 +273,7 @@ async function submitBooking(ev) {
     $('emailNote').textContent = res.emailNote || '';
     $('emailNote').classList.toggle('hidden', !res.emailNote);
     $('membershipNote').textContent = res.membershipJoined
-      ? `You're now a PXCUTZZ member — we'll text you every 9 days to remind you to book your next haircut.`
+      ? `You're now a PXCUTZZ member — we'll email you every 9 days to remind you to book your next haircut.`
       : '';
     $('membershipNote').classList.toggle('hidden', !res.membershipJoined);
     setStep(5);

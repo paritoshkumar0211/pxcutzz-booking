@@ -2144,17 +2144,10 @@ app.post('/api/bookings', async (req, res) => {
   let smsSent = false;
   if (isDashboardBooking && saved.phone) {
     smsSent = await sendDashboardBookingSms(saved, service);
-  } else if (saved.phone) {
-    // Members also get a confirmation text when they book online
-    // themselves (owner, 2026-12-17) — regular online clients still
-    // get email only. The 3-hour reminder text is unchanged.
-    const today = todayInSalonTz();
-    const members = await store.listMembers();
-    const bookings = await store.list();
-    const isMember = membershipJoined || members.some((m) =>
-      normalizePhone(m.phone) === normalizePhone(saved.phone) && m.active && !memberFinished(m, bookings, today));
-    if (isMember) smsSent = await sendDashboardBookingSms(saved, service);
   }
+  // Online bookings (members included) get email confirmation only —
+  // owner confirmed 2026-12-17 after briefly considering a member
+  // confirmation text: "Koina email hi rhn do."
   // No booking confirmation text for online self-bookings (removed
   // 2026-11-16 at the owner's request) — the confirmation email above
   // is the confirmation, and the 3-hour reminder SMS still goes out

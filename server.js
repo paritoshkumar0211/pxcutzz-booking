@@ -1589,6 +1589,9 @@ function clientEmailHtml({ kicker, heading, firstName, rows, membershipLine, clo
 // and a Service/Date/Time/Customer/Phone/Email table — phone as a
 // tap-to-call link, email as a mailto link. The plain-text body stays
 // as the fallback.
+function hasRealEmail(email) {
+  return !!email && email !== 'no-email@pxcutzz.local' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim());
+}
 async function sendBookingEmails(booking, service, membershipJoined) {
   if (!emailIsConfigured()) return false;
   // booking is the public shape: time/endTime are already formatted
@@ -1628,10 +1631,10 @@ async function sendBookingEmails(booking, service, membershipJoined) {
   };
   try {
     if (RESEND_API_KEY) {
-      await sendViaResend(clientMail);
+      if (hasRealEmail(booking.email)) await sendViaResend(clientMail);
       await sendViaResend(salonMail);
     } else {
-      await mailer.sendMail(clientMail);
+      if (hasRealEmail(booking.email)) await mailer.sendMail(clientMail);
       await mailer.sendMail(salonMail);
     }
     return true;
@@ -1645,7 +1648,7 @@ async function sendBookingEmails(booking, service, membershipJoined) {
 // emails about reminders). Same style as the confirmation email:
 // start time only, and "please call" instead of "reply to this email".
 async function sendReminderEmail(booking, service) {
-  if (!emailIsConfigured()) return false;
+  if (!emailIsConfigured() || !hasRealEmail(booking.email)) return false;
   const clientWhen = `${formatDate(booking.date)} at ${minutesToTime(booking.startMinutes)} (${TZ})`;
   const membershipLine = await membershipEmailLine(booking, false);
   const gmailFrom = `"${SALON_NAME}" <${process.env.GMAIL_USER}>`;
@@ -1684,7 +1687,7 @@ async function sendReminderEmail(booking, service) {
 // of "reply to this email". oldDate/oldStartMinutes describe the
 // appointment before the change.
 async function sendRescheduleEmail(booking, service, oldDate, oldStartMinutes) {
-  if (!emailIsConfigured()) return false;
+  if (!emailIsConfigured() || !hasRealEmail(booking.email)) return false;
   const newWhen = `${formatDate(booking.date)} at ${minutesToTime(booking.startMinutes)} (${TZ})`;
   const oldWhen = `${formatDate(oldDate)} at ${minutesToTime(oldStartMinutes)} (${TZ})`;
   const membershipLine = await membershipEmailLine(booking, false);
@@ -1720,7 +1723,7 @@ async function sendRescheduleEmail(booking, service, oldDate, oldStartMinutes) {
 
 // Cancellation email (client only, same style as above).
 async function sendCancelEmail(booking, service) {
-  if (!emailIsConfigured()) return false;
+  if (!emailIsConfigured() || !hasRealEmail(booking.email)) return false;
   const when = `${formatDate(booking.date)} at ${minutesToTime(booking.startMinutes)} (${TZ})`;
   const membershipLine = await membershipEmailLine(booking, false);
   const gmailFrom = `"${SALON_NAME}" <${process.env.GMAIL_USER}>`;
@@ -1793,11 +1796,11 @@ async function sendSms(to, body) {
 // latest booking email by phone.
 async function sendMemberEmail(member, { subject, heading, lines }) {
   if (!emailIsConfigured()) return false;
-  let to = (member.email || '').trim();
+  let to = hasRealEmail(member.email) ? member.email.trim() : '';
   if (!to) {
     try {
       const bookings = await store.list();
-      const mine = bookings.filter((b) => normalizePhone(b.phone) === normalizePhone(member.phone) && b.email);
+      const mine = bookings.filter((b) => normalizePhone(b.phone) === normalizePhone(member.phone) && hasRealEmail(b.email));
       if (mine.length) to = mine[mine.length - 1].email;
     } catch (_) { /* no address found below */ }
   }

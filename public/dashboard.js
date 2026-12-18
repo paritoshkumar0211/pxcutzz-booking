@@ -1246,7 +1246,16 @@ function renderDayDetail() {
       return;
     }
     const tr = document.createElement('tr');
-    if (b.status === 'completed') tr.classList.add('row-done');
+    // Auto-completed (owner, 2026-12-17): once an appointment's end
+    // time has passed it shows light/completed by itself — a 3:00 PM
+    // Haircut & Beard at 3:45 PM, a beard at its own end — with no
+    // need to tap Complete. Display only: membership counting is
+    // unchanged (a haircut counts on its day, so Member n/3 moves
+    // exactly as before).
+    const autoDone = !b.blocked && b.status !== 'cancelled' && b.date && b.endMinutes != null &&
+      (b.date < vancouverToday() || (b.date === vancouverToday() && b.endMinutes <= nowMinutesVancouver()));
+    const isDone = b.status === 'completed' || autoDone;
+    if (isDone) tr.classList.add('row-done');
     if (b.status === 'cancelled') tr.classList.add('row-cancelled');
     if (b.blocked) tr.classList.add('row-blocked');
     tr.innerHTML = '<td></td><td></td><td></td><td></td><td></td><td></td>';
@@ -1275,10 +1284,10 @@ function renderDayDetail() {
       tds[1].appendChild(tag);
     } else {
       tds[1].textContent = b.name;
-      if (b.status === 'completed' || b.status === 'cancelled') {
+      if (isDone || b.status === 'cancelled') {
         const tag = document.createElement('span');
         tag.className = 'status-tag';
-        tag.textContent = b.status === 'completed' ? 'Completed' : 'Cancelled';
+        tag.textContent = b.status === 'cancelled' ? 'Cancelled' : 'Completed';
         tds[1].appendChild(document.createElement('br'));
         tds[1].appendChild(tag);
       }
@@ -1325,18 +1334,16 @@ function renderDayDetail() {
         cancelBtn.onclick = () => rowAction(b, 'cancel', cancelBtn);
         actions.appendChild(cancelBtn);
       } else {
-        const sms = document.createElement('a');
-        sms.className = 'sms-link';
-        sms.textContent = 'Send SMS';
-        sms.href = `sms:${encodeURIComponent(b.phone)}?&body=${encodeURIComponent(smsBody(b))}`;
-        actions.appendChild(sms);
+        // Send SMS option removed at the owner's request
+        // (2026-12-17) — dashboard rows show Edit / Complete /
+        // Cancel only.
         const editBtn = document.createElement('button');
         editBtn.type = 'button';
         editBtn.className = 'row-action';
         editBtn.textContent = 'Edit';
         editBtn.onclick = () => showEditForm(b);
         actions.appendChild(editBtn);
-        if (b.status !== 'completed') {
+        if (!isDone) {
           const doneBtn = document.createElement('button');
           doneBtn.type = 'button';
           doneBtn.className = 'row-action';

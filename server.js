@@ -1678,45 +1678,6 @@ async function sendReminderEmail(booking, service) {
   }
 }
 
-// 9-day membership nudge by EMAIL (owner, 2026-12-17: the 9-day
-// reminder is email only now, no text). Uses the member's saved
-// email, falling back to their latest booking email by phone.
-async function sendMemberNudgeEmail(member, bookings) {
-  if (!emailIsConfigured()) return false;
-  let to = (member.email || '').trim();
-  if (!to) {
-    const mine = bookings.filter((b) => normalizePhone(b.phone) === normalizePhone(member.phone) && b.email);
-    if (mine.length) to = mine[mine.length - 1].email;
-  }
-  if (!to) return false;
-  const gmailFrom = `"${SALON_NAME}" <${process.env.GMAIL_USER}>`;
-  const mail = {
-    from: RESEND_API_KEY ? RESEND_FROM : gmailFrom,
-    to,
-    subject: `Time to book your next ${SALON_NAME} membership haircut`,
-    text: `Hi ${firstNameOf(member.name)},\n\nIt's time to book your next membership haircut at ${SALON_NAME}!\n\nBook online at pxcutzz.com or call ${SALON_PHONE}.\n\nThanks for being a ${SALON_NAME} member!\n\npxcutzz.com`,
-    html: clientEmailHtml({
-      kicker: 'MEMBERSHIP REMINDER',
-      heading: 'Time to book your next haircut',
-      firstName: firstNameOf(member.name),
-      rows: [
-        ['Membership', '3 haircuts for $110'],
-        ['Salon', `${escapeHtml(SALON_ADDRESS)} — ${escapeHtml(SALON_PHONE)}`],
-      ],
-      membershipLine: '',
-      closing: `Book online at <a href="https://pxcutzz.com" style="color:#1d1710;">pxcutzz.com</a> or call <a href="tel:+16725882101" style="color:#1d1710;">${escapeHtml(SALON_PHONE)}</a>.`,
-    }),
-  };
-  try {
-    if (RESEND_API_KEY) await sendViaResend(mail);
-    else await mailer.sendMail(mail);
-    return true;
-  } catch (e) {
-    console.error('Member nudge email failed:', e.message);
-    return false;
-  }
-}
-
 // Reschedule email (client only — the owner makes the change in the
 // dashboard, so they need no email about their own action). Same style
 // as the confirmation email: start time only, "please call" instead
@@ -1825,14 +1786,59 @@ async function sendSms(to, body) {
   }
 }
 
-// Membership welcome text: start + expiry dates, so the member knows
-// exactly how long their membership lasts. Sent when a member joins —
-// whether they join while booking or the owner adds them from the
-// dashboard. Fire-and-forget; failures are logged by sendSms.
-function sendMembershipWelcomeSms(name, phone, joinedDate) {
-  const expiry = memberExpiryDate({ joinedDate });
-  const body = `PXCUTZZ: Hi ${firstNameOf(name)}, welcome to the membership! Your membership is active from ${formatDate(joinedDate)} to ${formatDate(expiry)} — 3 haircuts for $110. Book online at pxcutzz.com or call 6725882101.`;
-  sendSms(phone, body).catch((e) => console.error('Membership welcome SMS failed:', e.message));
+// Membership messages go by EMAIL (owner, 2026-12-17): welcome,
+// 9-day nudge, renewal and starting-tomorrow are all email; the only
+// membership text left is the 3-hour appointment reminder, which
+// every client gets. Address = member's saved email, else their
+// latest booking email by phone.
+async function sendMemberEmail(member, { subject, heading, lines }) {
+  if (!emailIsConfigured()) return false;
+  let to = (member.email || '').trim();
+  if (!to) {
+    try {
+      const bookings = await store.list();
+      const mine = bookings.filter((b) => normalizePhone(b.phone) === normalizePhone(member.phone) && b.email);
+      if (mine.length) to = mine[mine.length - 1].email;
+    } catch (_) { /* no address found below */ }
+  }
+  if (!to) return false;
+  const gmailFrom = `"${SALON_NAME}" <${process.env.GMAIL_USER}>`;
+  const mail = {
+    from: RESEND_API_KEY ? RESEND_FROM : gmailFrom,
+    to,
+    subject,
+    text: `Hi ${firstNameOf(member.name)},\n\n${lines.join('\n\n')}\n\nBook online at pxcutzz.com or call ${SALON_PHONE}.\n\nThanks for being a ${SALON_NAME} member!\n\npxcutzz.com`,
+    html: clientEmailHtml({
+      kicker: 'PXCUTZZ MEMBERSHIP',
+      heading,
+      firstName: firstNameOf(member.name),
+      rows: [
+        ['Membership', '3 haircuts for $110'],
+        ['Salon', `${escapeHtml(SALON_ADDRESS)} — ${escapeHtml(SALON_PHONE)}`],
+      ],
+      membershipLine: lines.join(' '),
+      closing: `Book online at <a href="https://pxcutzz.com" style="color:#1d1710;">pxcutzz.com</a> or call <a href="tel:+16725882101" style="color:#1d1710;">${escapeHtml(SALON_PHONE)}</a>.`,
+    }),
+  };
+  try {
+    if (RESEND_API_KEY) await sendViaResend(mail);
+    else await mailer.sendMail(mail);
+    return true;
+  } catch (e) {
+    console.error('Member email failed:', e.message);
+    return false;
+  }
+}
+
+// Membership welcome email: start + expiry dates. Sent when a member
+// joins — booking join, dashboard Add, or Reactivate. Fire-and-forget.
+function sendMembershipWelcomeEmail(member) {
+  const expiry = memberExpiryDate(member);
+  sendMemberEmail(member, {
+    subject: `Welcome to the ${SALON_NAME} Membership`,
+    heading: 'Welcome to the membership!',
+    lines: [`Your membership is active from ${formatDate(member.joinedDate)} to ${formatDate(expiry)} — 3 haircuts for $110.`],
+  }).catch((e) => console.error('Membership welcome email failed:', e.message));
 }
 
 // Confirmation text for a booking the OWNER makes on the dashboard:
@@ -2128,7 +2134,7 @@ app.post('/api/bookings', async (req, res) => {
       });
       membershipJoined = true;
       // Welcome text with the membership start + expiry dates.
-      sendMembershipWelcomeSms(saved.name, saved.phone, today);
+      sendMembershipWelcomeEmail({ name: saved.name, phone: saved.phone, email: saved.email, joinedDate: today });
     }
   }
   const emailSent = await sendBookingEmails(saved, service, membershipJoined);
@@ -2650,7 +2656,7 @@ app.post('/api/members', requireAdmin, async (req, res) => {
   });
   // Welcome text with the membership start + expiry dates (same as the
   // booking join path). Fire-and-forget — the response never waits on it.
-  sendMembershipWelcomeSms(member.name, member.phone, member.joinedDate);
+  sendMembershipWelcomeEmail(member);
   res.status(201).json(member);
 });
 
@@ -2732,7 +2738,7 @@ app.post('/api/members/:id/reactivate', requireAdmin, async (req, res) => {
   });
   if (!member) return res.status(404).json({ error: 'Member not found.' });
   // One start text for the new membership (fire-and-forget).
-  sendMembershipWelcomeSms(member.name, member.phone, member.joinedDate);
+  sendMembershipWelcomeEmail(member);
   res.json(member);
 });
 
@@ -2765,9 +2771,11 @@ async function sendRenewalRemindersIfDue() {
     if (!m.active) { skipped++; continue; }
     if (!memberFinished(m, bookings, today)) { skipped++; continue; }
     if (m.renewalReminderSent) { skipped++; continue; }
-    if (!smsClient) { skipped++; continue; }
-    const body = `PXCUTZZ reminder: Hi ${firstNameOf(m.name)}, your membership has finished. Join your next membership — 3 haircuts for $110! Book online at pxcutzz.com or call 6725882101.`;
-    const ok = await sendSms(m.phone, body);
+    const ok = await sendMemberEmail(m, {
+      subject: `Your ${SALON_NAME} membership has finished`,
+      heading: 'Your membership has finished',
+      lines: ['Join your next membership — 3 haircuts for $110!'],
+    });
     if (ok) {
       await store.updateMember(m.id, { renewalReminderSent: true });
       sent++;
@@ -2900,9 +2908,11 @@ app.post('/api/members/reminders/send-due', requireReminder, async (req, res) =>
       // appointment itself, and the 9-day rule starts after their
       // first haircut); if not, nudge them to book it below.
       if (m.joinedDate > today) {
-        if (!smsClient) { skipped++; continue; }
-        const body = `PXCUTZZ reminder: Hi ${firstNameOf(m.name)}, your membership is starting tomorrow on ${formatDateShort(m.joinedDate)}. Please book your appointment accordingly — book online at pxcutzz.com or call 6725882101.`;
-        const ok = await sendSms(m.phone, body);
+        const ok = await sendMemberEmail(m, {
+          subject: `Your ${SALON_NAME} membership starts tomorrow`,
+          heading: 'Your membership starts tomorrow',
+          lines: [`Your membership is starting tomorrow on ${formatDateShort(m.joinedDate)}. Please book your appointment accordingly.`],
+        });
         if (ok) {
           await store.updateMember(m.id, { nextReminderDate: nextReminderOnGrid(m.joinedDate, today) });
           sent++;
@@ -2925,7 +2935,11 @@ app.post('/api/members/reminders/send-due', requireReminder, async (req, res) =>
     // the day after that haircut, so by the time they are due the
     // booking is past and the nudge below is for the one after it.
     // 9-day nudge is email only now (owner, 2026-12-17).
-    const ok = await sendMemberNudgeEmail(m, bookings);
+    const ok = await sendMemberEmail(m, {
+      subject: `Time to book your next ${SALON_NAME} membership haircut`,
+      heading: 'Time to book your next haircut',
+      lines: ["It's time to book your next membership haircut!"],
+    });
     if (ok) {
       await store.updateMember(m.id, { nextReminderDate: nextReminderOnGrid(m.joinedDate, today) });
       sent++;

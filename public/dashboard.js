@@ -1003,7 +1003,7 @@ function createPaymentField(b, savePath, collection) {
 function manualEntryRow(entry) {
   const tr = document.createElement('tr');
   tr.className = 'row-manual';
-  tr.innerHTML = '<td></td><td></td><td></td><td></td><td></td>';
+  tr.innerHTML = '<td></td><td></td><td></td><td></td>';
   const tds = tr.querySelectorAll('td');
   // Written time, plain like the appointment times beside it. He can
   // type "5:30", "530", or "5:30 PM"; the server normalizes it to
@@ -1144,9 +1144,11 @@ function manualEntryRow(entry) {
       showError(e.message);
     }
   };
-  tds[3].classList.add('dash-actions');
-  tds[3].appendChild(delBtn);
-  tds[4].appendChild(createPaymentField(
+  const manualActions = document.createElement('div');
+  manualActions.className = 'dash-actions under-service';
+  manualActions.appendChild(delBtn);
+  tds[2].appendChild(manualActions);
+  tds[3].appendChild(createPaymentField(
     entry, `/api/manual-entries/${encodeURIComponent(entry.id)}`, state.manualEntries));
   return tr;
 }
@@ -1209,7 +1211,7 @@ function renderDayDetail() {
     tdTime.textContent = '2:00 PM';
     tr.appendChild(tdTime);
     const tdNote = document.createElement('td');
-    tdNote.colSpan = 4;
+    tdNote.colSpan = 3;
     tdNote.className = 'muted';
     tdNote.textContent = '🍽️ Lunch break — 2:00–2:30 PM (blocked daily)';
     tr.appendChild(tdNote);
@@ -1220,7 +1222,7 @@ function renderDayDetail() {
   const manualRows = state.manualEntries.filter((b) => b.date === ds);
   const tbody = $('dayRows');
   if (!rows.length && !manualRows.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">${isTuesday ? 'Closed on Tuesdays.' : isBlocked ? 'Day blocked — no bookings.' : 'No bookings yet.'}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" class="muted">${isTuesday ? 'Closed on Tuesdays.' : isBlocked ? 'Day blocked — no bookings.' : 'No bookings yet.'}</td></tr>`;
     if (showLunch) tbody.appendChild(lunchRow());
     renderPaymentTotal();
     return;
@@ -1257,7 +1259,7 @@ function renderDayDetail() {
     if (isDone) tr.classList.add('row-done');
     if (b.status === 'cancelled') tr.classList.add('row-cancelled');
     if (b.blocked) tr.classList.add('row-blocked');
-    tr.innerHTML = '<td></td><td></td><td></td><td></td><td></td>';
+    tr.innerHTML = '<td></td><td></td><td></td><td></td>';
     const tds = tr.querySelectorAll('td');
     // TIME: start time, with the duration beneath it. A blocked row
     // has no service — its length is the time it occupies.
@@ -1324,8 +1326,11 @@ function renderDayDetail() {
     // ACTIONS: blocked rows can only be cancelled (which frees the
     // slot again). Cancelled rows show no actions at all; completed
     // rows lose the Complete button.
-    const actions = tds[3];
-    actions.classList.add('dash-actions');
+    // Edit / Complete / Cancel boxed under the service name
+    // (owner, 2026-12-17) — no separate actions column.
+    const actions = document.createElement('div');
+    actions.classList.add('dash-actions', 'under-service');
+    tds[2].appendChild(actions);
     if (b.status !== 'cancelled') {
       if (b.blocked) {
         const cancelBtn = document.createElement('button');
@@ -1363,7 +1368,7 @@ function renderDayDetail() {
     // PAYMENT: its own last column at the right end, away from the
     // appointment time (owner's 2026-12-11 correction — under the
     // time it was confusing). Blocked and lunch rows get no field.
-    if (!b.blocked) tds[4].appendChild(createPaymentField(b));
+    if (!b.blocked) tds[3].appendChild(createPaymentField(b));
     tbody.appendChild(tr);
   });
   // No row at/after 2:30 PM — the lunch row goes at the end.

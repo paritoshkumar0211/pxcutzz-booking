@@ -1678,6 +1678,45 @@ async function sendReminderEmail(booking, service) {
   }
 }
 
+// 9-day membership nudge by EMAIL (owner, 2026-12-17: the 9-day
+// reminder is email only now, no text). Uses the member's saved
+// email, falling back to their latest booking email by phone.
+async function sendMemberNudgeEmail(member, bookings) {
+  if (!emailIsConfigured()) return false;
+  let to = (member.email || '').trim();
+  if (!to) {
+    const mine = bookings.filter((b) => normalizePhone(b.phone) === normalizePhone(member.phone) && b.email);
+    if (mine.length) to = mine[mine.length - 1].email;
+  }
+  if (!to) return false;
+  const gmailFrom = `"${SALON_NAME}" <${process.env.GMAIL_USER}>`;
+  const mail = {
+    from: RESEND_API_KEY ? RESEND_FROM : gmailFrom,
+    to,
+    subject: `Time to book your next ${SALON_NAME} membership haircut`,
+    text: `Hi ${firstNameOf(member.name)},\n\nIt's time to book your next membership haircut at ${SALON_NAME}!\n\nBook online at pxcutzz.com or call ${SALON_PHONE}.\n\nThanks for being a ${SALON_NAME} member!\n\npxcutzz.com`,
+    html: clientEmailHtml({
+      kicker: 'MEMBERSHIP REMINDER',
+      heading: 'Time to book your next haircut',
+      firstName: firstNameOf(member.name),
+      rows: [
+        ['Membership', '3 haircuts for $110'],
+        ['Salon', `${escapeHtml(SALON_ADDRESS)} — ${escapeHtml(SALON_PHONE)}`],
+      ],
+      membershipLine: '',
+      closing: `Book online at <a href="https://pxcutzz.com" style="color:#1d1710;">pxcutzz.com</a> or call <a href="tel:+16725882101" style="color:#1d1710;">${escapeHtml(SALON_PHONE)}</a>.`,
+    }),
+  };
+  try {
+    if (RESEND_API_KEY) await sendViaResend(mail);
+    else await mailer.sendMail(mail);
+    return true;
+  } catch (e) {
+    console.error('Member nudge email failed:', e.message);
+    return false;
+  }
+}
+
 // Reschedule email (client only — the owner makes the change in the
 // dashboard, so they need no email about their own action). Same style
 // as the confirmation email: start time only, "please call" instead
@@ -2105,6 +2144,16 @@ app.post('/api/bookings', async (req, res) => {
   let smsSent = false;
   if (isDashboardBooking && saved.phone) {
     smsSent = await sendDashboardBookingSms(saved, service);
+  } else if (saved.phone) {
+    // Members also get a confirmation text when they book online
+    // themselves (owner, 2026-12-17) — regular online clients still
+    // get email only. The 3-hour reminder text is unchanged.
+    const today = todayInSalonTz();
+    const members = await store.listMembers();
+    const bookings = await store.list();
+    const isMember = membershipJoined || members.some((m) =>
+      normalizePhone(m.phone) === normalizePhone(saved.phone) && m.active && !memberFinished(m, bookings, today));
+    if (isMember) smsSent = await sendDashboardBookingSms(saved, service);
   }
   // No booking confirmation text for online self-bookings (removed
   // 2026-11-16 at the owner's request) — the confirmation email above
@@ -2882,9 +2931,8 @@ app.post('/api/members/reminders/send-due', requireReminder, async (req, res) =>
     // effective date (see effectiveNextReminder) already waits until
     // the day after that haircut, so by the time they are due the
     // booking is past and the nudge below is for the one after it.
-    if (!smsClient) { skipped++; continue; }
-    const body = `PXCUTZZ reminder: Hi ${firstNameOf(m.name)}, it's time to book your next membership haircut! Book online at pxcutzz.com or call 6725882101.`;
-    const ok = await sendSms(m.phone, body);
+    // 9-day nudge is email only now (owner, 2026-12-17).
+    const ok = await sendMemberNudgeEmail(m, bookings);
     if (ok) {
       await store.updateMember(m.id, { nextReminderDate: nextReminderOnGrid(m.joinedDate, today) });
       sent++;

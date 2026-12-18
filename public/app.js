@@ -317,5 +317,39 @@ $('phoneInput').addEventListener('input', () => {
   });
 });
 
+// Email typo suggestion (owner, 2026-12-17): common mistyped
+// domains get a one-tap "Did you mean ...?" line under the email
+// field. It never blocks booking and never shows for a correct
+// address.
+const EMAIL_DOMAIN_FIXES = {
+  'gmail.co': 'gmail.com', 'gnail.com': 'gmail.com', 'gmai.com': 'gmail.com',
+  'gmail.con': 'gmail.com', 'gamil.com': 'gmail.com', 'gmial.com': 'gmail.com',
+  'gmail.cm': 'gmail.com', 'gmail.om': 'gmail.com', 'gmaill.com': 'gmail.com',
+  'yahoo.co': 'yahoo.com', 'yaho.com': 'yahoo.com', 'yahoo.con': 'yahoo.com',
+  'hotmail.co': 'hotmail.com', 'hotmial.com': 'hotmail.com', 'hotmail.con': 'hotmail.com',
+  'outlook.co': 'outlook.com', 'outlok.com': 'outlook.com', 'icloud.co': 'icloud.com',
+  'iclod.com': 'icloud.com',
+};
+function updateEmailTypoHint() {
+  const hint = $('emailTypoHint');
+  const value = $('emailInput').value.trim();
+  const at = value.lastIndexOf('@');
+  const fix = at > 0 ? EMAIL_DOMAIN_FIXES[value.slice(at + 1).toLowerCase()] : null;
+  if (!fix) { hint.classList.add('hidden'); hint.innerHTML = ''; return; }
+  const suggested = `${value.slice(0, at)}@${fix}`;
+  hint.innerHTML = 'Did you mean <button type="button" class="email-typo-fix"></button>?';
+  const btn = hint.querySelector('.email-typo-fix');
+  btn.textContent = suggested;
+  btn.onclick = () => {
+    $('emailInput').value = suggested;
+    $('emailInput').dispatchEvent(new Event('input'));
+    updateEmailTypoHint();
+  };
+  hint.classList.remove('hidden');
+}
+$('emailInput').addEventListener('input', updateEmailTypoHint);
+$('emailInput').addEventListener('blur', updateEmailTypoHint);
+
 restoreClientDetails();
+updateEmailTypoHint();
 loadServices();

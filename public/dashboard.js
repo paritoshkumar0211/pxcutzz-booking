@@ -1349,14 +1349,8 @@ function renderDayDetail() {
         editBtn.textContent = 'Edit';
         editBtn.onclick = () => showEditForm(b);
         actions.appendChild(editBtn);
-        if (!isDone) {
-          const doneBtn = document.createElement('button');
-          doneBtn.type = 'button';
-          doneBtn.className = 'row-action';
-          doneBtn.textContent = 'Complete';
-          doneBtn.onclick = () => rowAction(b, 'complete', doneBtn);
-          actions.appendChild(doneBtn);
-        }
+        // Complete button removed (owner, 2026-12-18): rows
+        // auto-complete at their end time, no button needed.
         const cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'row-action danger';

@@ -1853,7 +1853,9 @@ function sendMembershipWelcomeEmail(member) {
 // number, "do not reply" line. Returns true when the text went out.
 async function sendDashboardBookingSms(booking, service) {
   if (!booking.phone) return false;
-  const body = `Hi ${firstNameOf(booking.name)}, your booking at ${SALON_NAME} is confirmed:\n📅 Date: ${formatDate(booking.date)}\n⏰ Time: ${minutesToTime(booking.startMinutes)}\nService: ${service.name}\n9385 120 St, Unit 102, Surrey, BC. Need to change or cancel? Call (672) 588-2101. Please do not reply to this text.\npxcutzz.com`;
+  // Short, no emoji (owner, 2026-12-18): one SMS segment only, so
+  // Twilio charges once per text instead of 3x.
+  const body = `PXCUTZZ: Hi ${firstNameOf(booking.name)}, booking confirmed - ${service.name}, ${formatDateShort(booking.date)} at ${minutesToTime(booking.startMinutes)}. 9385 120 St Unit 102 Surrey. Call 6725882101. pxcutzz.com`;
   return sendSms(booking.phone, body);
 }
 
@@ -2502,7 +2504,8 @@ app.post('/api/reminders/send-due', requireReminder, async (req, res) => {
     if (b.blocked) { skipped3h++; continue; }
     const smsTo = normalizeSmsPhone(b.phone);
     if (!smsTo) { console.error('3h reminder skipped: unusable phone for booking', b.id, JSON.stringify(b.phone)); skipped3h++; continue; }
-    const body = `Hi ${firstNameOf(b.name)}, your appointment at ${SALON_NAME} is today:\n📅 Date: ${formatDate(b.date)}\n⏰ Time: ${minutesToTime(b.startMinutes)}\nService: ${bookingServiceDisplay(b).name}\nSee you soon! To change or cancel call (672) 588-2101. Please do not reply to this text.\npxcutzz.com`;
+    // Short, no emoji (owner, 2026-12-18): one SMS segment only.
+    const body = `PXCUTZZ: Hi ${firstNameOf(b.name)}, reminder - ${bookingServiceDisplay(b).name} today at ${minutesToTime(b.startMinutes)}. Call 6725882101 to change/cancel. pxcutzz.com`;
     const ok = await sendSms(smsTo, body);
     if (ok) { await store.markReminder3hSent(b.id); sent3h++; }
     else failed3h++;

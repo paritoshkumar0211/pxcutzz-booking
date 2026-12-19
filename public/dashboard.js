@@ -626,8 +626,13 @@ async function saveDayTotalEdit() {
     if (input) { input.focus(); input.select(); }
     return;
   }
-  const calculatedUnits = calculateDayPayments(
-    state.bookings.filter((b) => b.date === date)).totalUnits;
+  // Must match renderPaymentTotal: bookings PLUS manual entries,
+  // or the saved adjustment double-counts the manual money and the
+  // final total jumps above what he typed (owner, 2026-12-19).
+  const calculatedUnits = calculateDayPayments([
+    ...state.bookings.filter((b) => b.date === date),
+    ...state.manualEntries.filter((b) => b.date === date),
+  ]).totalUnits;
   const adjustmentUnits = finalUnits - calculatedUnits;
   if (Math.abs(adjustmentUnits) > MAX_DAY_TOTAL_UNITS) {
     dayTotalEdit.error = 'Enter a valid day total.';

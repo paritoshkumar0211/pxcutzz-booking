@@ -2487,6 +2487,35 @@ app.put('/api/bookings/:id', requireAdmin, async (req, res) => {
 // Idempotent: a booking is flagged only after its text succeeds, and
 // only unflagged bookings are picked up, so a repeat call never
 // double-texts anyone.
+// Read-only booking audit for Muse's proactive checks (owner,
+// 2026-12-22: "eh check ape krlya kro"). Reminder-secret only, one
+// date at a time, minimal fields: no phone number or email address
+// leaves the server — only a phone hash (to spot same-number
+// duplicates), the email domain (to spot typos), and whether the
+// phone is textable. Lets a dashboard cancel/edit be seen before
+// flagging an apparent duplicate/clash from owner-alert emails.
+app.get('/api/reminders/audit', requireReminder, async (req, res) => {
+  const date = req.query.date;
+  if (!isValidDate(date)) return res.status(400).json({ error: 'date=YYYY-MM-DD required' });
+  const bookings = await store.list();
+  const rows = bookings
+    .filter((b) => b.date === date)
+    .sort((a, b) => a.startMinutes - b.startMinutes)
+    .map((b) => ({
+      name: b.name,
+      service: bookingServiceDisplay(b).name,
+      startMinutes: b.startMinutes,
+      endMinutes: b.endMinutes,
+      status: b.status,
+      blocked: !!b.blocked,
+      phoneHash: crypto.createHash('sha256')
+        .update(String(b.phone || '').replace(/\D/g, '').slice(-10)).digest('hex').slice(0, 10),
+      phoneTextable: !!normalizeSmsPhone(b.phone),
+      emailDomain: hasRealEmail(b.email) ? String(b.email).split('@')[1].toLowerCase() : null,
+    }));
+  res.json({ date, rows });
+});
+
 app.post('/api/reminders/send-due', requireReminder, async (req, res) => {
   // 1-day-before reminders are disabled — sent/failed/skipped stay 0.
   const tomorrow = tomorrowInSalonTz();

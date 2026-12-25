@@ -118,7 +118,7 @@ async function loadServices() {
 // this" still sees them. Any combination may be ticked; an extra
 // that is already the main service is hidden.
 // Prices and the total are shown, durations never are.
-const ADDON_SERVICE_IDS = ['d-tan', 'scrub', 'mens-facial'];
+const ADDON_SERVICE_IDS = ['d-tan', 'scrub', 'mens-facial', 'hair-perms'];
 function addonServices() {
   return state.addons.map((id) => state.services.find((s) => s.id === id)).filter(Boolean);
 }

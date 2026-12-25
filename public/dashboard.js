@@ -184,7 +184,7 @@ async function autoRefreshTick() {
 // booking's serviceId, so a Haircut & Beard + D Tan row still counts
 // as one membership haircut. The owner sees the total price and the
 // actual total minutes here; clients never see durations.
-const ADDON_SERVICE_IDS = ['d-tan', 'scrub', 'mens-facial'];
+const ADDON_SERVICE_IDS = ['d-tan', 'scrub', 'mens-facial', 'hair-perms'];
 function addonKey(prefix) { return prefix === 'add' ? 'addAddons' : 'editAddons'; }
 function dashboardCombo(prefix) {
   const main = state.services.find((s) => s.id === $(`${prefix}Service`).value);

@@ -84,7 +84,7 @@ const SERVICES = [
 // counting sees exactly one membership haircut. Extra IDs are stored
 // separately in bookings.addons, and the stored service name is the
 // full combo so the dashboard and texts never hide an extra.
-const ADDON_SERVICE_IDS = ['d-tan', 'scrub', 'mens-facial'];
+const ADDON_SERVICE_IDS = ['d-tan', 'scrub', 'mens-facial', 'hair-perms'];
 
 // Stored add-ons may be an array (JSON fallback), a JSON string
 // (SQLite/Turso), or missing entirely on legacy bookings.

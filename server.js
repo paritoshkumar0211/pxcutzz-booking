@@ -2516,6 +2516,38 @@ app.get('/api/reminders/audit', requireReminder, async (req, res) => {
   res.json({ date, rows });
 });
 
+// Owner asked (2026-12-25) who all has Pending payment. Reminder-secret
+// protected like audit; returns only pending rows, no phone/email.
+app.get('/api/reminders/pending', requireReminder, async (req, res) => {
+  const bookings = await store.list();
+  const rows = bookings
+    .filter((b) => !b.blocked && b.status !== 'cancelled' &&
+      (b.paymentMethod === 'Pending' || b.payment2Method === 'Pending'))
+    .map((b) => ({
+      date: b.date, name: b.name, service: bookingServiceDisplay(b).name,
+      startMinutes: b.startMinutes, manual: false,
+      pendingCents: (b.paymentMethod === 'Pending' ? (b.paymentCents || 0) : 0) +
+        (b.payment2Method === 'Pending' ? (b.payment2Cents || 0) : 0),
+      pendingNoAmount: (b.paymentMethod === 'Pending' && !b.paymentCents) ||
+        (b.payment2Method === 'Pending' && !b.payment2Cents),
+    }));
+  const manual = await store.listManualEntries();
+  for (const m of manual) {
+    if (m.paymentMethod !== 'Pending' && m.payment2Method !== 'Pending') continue;
+    rows.push({
+      date: m.date, name: m.name || '(manual)', service: 'Manual entry',
+      startMinutes: m.startMinutes, manual: true,
+      pendingCents: (m.paymentMethod === 'Pending' ? (m.paymentCents || 0) : 0) +
+        (m.payment2Method === 'Pending' ? (m.payment2Cents || 0) : 0),
+      pendingNoAmount: (m.paymentMethod === 'Pending' && !m.paymentCents) ||
+        (m.payment2Method === 'Pending' && !m.payment2Cents),
+    });
+  }
+  rows.sort((a, b) => String(a.date).localeCompare(String(b.date)) ||
+    (a.startMinutes ?? 9999) - (b.startMinutes ?? 9999));
+  res.json({ rows });
+});
+
 app.post('/api/reminders/send-due', requireReminder, async (req, res) => {
   // 1-day-before reminders are disabled — sent/failed/skipped stay 0.
   const tomorrow = tomorrowInSalonTz();

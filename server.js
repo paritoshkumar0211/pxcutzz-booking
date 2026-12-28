@@ -1778,13 +1778,16 @@ if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && SMS_FROM)
 
 // Send one SMS. Returns true on success, false otherwise — never throws,
 // so callers can fire-and-forget without risking the booking response.
+let lastSmsError = null;
 async function sendSms(to, body) {
   if (!smsClient) return false;
   try {
     await smsClient.messages.create({ from: SMS_FROM, to, body });
     return true;
   } catch (e) {
-    console.error('SMS send failed to', to, ':', e.message);
+    // Keep only Twilio's error code/message for diagnosis — never the number.
+    lastSmsError = { code: e.code || null, message: String(e.message || '').slice(0, 200) };
+    console.error('SMS send failed:', lastSmsError.code, lastSmsError.message);
     return false;
   }
 }
@@ -2571,7 +2574,7 @@ app.post('/api/reminders/send-due', requireReminder, async (req, res) => {
     if (ok) { await store.markReminder3hSent(b.id); sent3h++; }
     else failed3h++;
   }
-  res.json({ date: tomorrow, sent, failed, skipped, today, sent3h, failed3h, skipped3h, smsConfigured: !!smsClient });
+  res.json({ date: tomorrow, sent, failed, skipped, today, sent3h, failed3h, skipped3h, smsConfigured: !!smsClient, lastSmsError: failed3h ? lastSmsError : null });
 });
 
 // 1-day-before reminder email. Admin-only; call once a day (e.g. 9 AM

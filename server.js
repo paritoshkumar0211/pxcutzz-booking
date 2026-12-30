@@ -2551,6 +2551,25 @@ app.get('/api/reminders/pending', requireReminder, async (req, res) => {
   res.json({ rows });
 });
 
+// Owner asked (2026-12-29) how many appointments he did this December.
+app.get('/api/reminders/stats', requireReminder, async (req, res) => {
+  const month = String(req.query.month || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: 'month=YYYY-MM required' });
+  const bookings = await store.list();
+  const manual = await store.listManualEntries();
+  const byDate = {};
+  for (const b of bookings) {
+    if (!String(b.date).startsWith(month) || b.blocked || b.status === 'cancelled') continue;
+    byDate[b.date] = (byDate[b.date] || 0) + 1;
+  }
+  let manualCount = 0;
+  for (const m of manual) {
+    if (!String(m.date).startsWith(month)) continue;
+    byDate[m.date] = (byDate[m.date] || 0) + 1; manualCount++;
+  }
+  res.json({ month, total: Object.values(byDate).reduce((a, b) => a + b, 0), manualCount, byDate });
+});
+
 app.post('/api/reminders/send-due', requireReminder, async (req, res) => {
   // 1-day-before reminders are disabled — sent/failed/skipped stay 0.
   const tomorrow = tomorrowInSalonTz();

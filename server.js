@@ -2591,6 +2591,24 @@ app.get('/api/reminders/stats', requireReminder, async (req, res) => {
     pendingUnits: Object.values(pendingByDate).reduce((a, b) => a + b, 0), durationMinutes });
 });
 
+// Owner said "Set krdo" (2026-12-30): fix a known email-domain typo
+// (gmail.co -> gmail.com) on one named booking, reminder-secret only.
+app.post('/api/reminders/fix-email', requireReminder, async (req, res) => {
+  const { date, name, fromDomain, toDomain } = req.body || {};
+  if (!isValidDate(date) || !name || !fromDomain || !toDomain)
+    return res.status(400).json({ error: 'date, name, fromDomain, toDomain required' });
+  const bookings = await store.list();
+  let fixed = 0;
+  for (const b of bookings) {
+    if (b.date !== date || b.name !== name || b.status === 'cancelled') continue;
+    const email = String(b.email || '');
+    if (!email.toLowerCase().endsWith('@' + String(fromDomain).toLowerCase())) continue;
+    await store.update(b.id, { email: email.slice(0, email.length - fromDomain.length) + toDomain });
+    fixed++;
+  }
+  res.json({ fixed });
+});
+
 app.post('/api/reminders/send-due', requireReminder, async (req, res) => {
   // 1-day-before reminders are disabled — sent/failed/skipped stay 0.
   const tomorrow = tomorrowInSalonTz();

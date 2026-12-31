@@ -2609,6 +2609,17 @@ app.post('/api/reminders/fix-email', requireReminder, async (req, res) => {
   res.json({ fixed });
 });
 
+app.get('/api/reminders/members-audit', requireReminder, async (req, res) => {
+  const members = await store.listMembers();
+  const bookings = await store.list();
+  res.json({ rows: members.map((m) => ({
+    name: m.name, joinedDate: m.joinedDate, expiryDate: memberExpiryDate(m),
+    active: !!m.active, used: haircutsUsed(m, bookings),
+    phoneHash: crypto.createHash('sha256')
+      .update(String(m.phone || '').replace(/\D/g, '').slice(-10)).digest('hex').slice(0, 10),
+  })) });
+});
+
 app.post('/api/reminders/send-due', requireReminder, async (req, res) => {
   // 1-day-before reminders are disabled — sent/failed/skipped stay 0.
   const tomorrow = tomorrowInSalonTz();

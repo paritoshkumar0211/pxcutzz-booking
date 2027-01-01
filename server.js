@@ -1798,6 +1798,7 @@ async function sendSms(to, body) {
 // every client gets. Address = member's saved email, else their
 // latest booking email by phone.
 async function sendMemberEmail(member, { subject, heading, lines }) {
+  return false; // PAUSED 2027-01-01 owner: no membership emails for now
   if (!emailIsConfigured()) return false;
   let to = hasRealEmail(member.email) ? member.email.trim() : '';
   if (!to) {

@@ -19,7 +19,6 @@
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<a class="top-banner" href="#membership">🎉 Membership — $110: 3 haircuts. Book a monthly haircut to look fresh after every few days.</a>
 <header class="topbar">
   <div class="wrap topbar-inner">
     <div class="brand"><img class="brand-logo" src="/photos/logo.png" alt="PXCUTZZ logo"></div>
@@ -46,17 +45,6 @@
 </section>
 
 <main class="wrap">
-  <section id="membership">
-    <h2>Membership — $110</h2>
-    <div class="membership-card">
-      <p class="membership-price">$110 <span class="muted small">/ membership</span></p>
-      <p><strong>3 haircuts for $110</strong> — book a monthly haircut to look fresh after every few days.</p>
-      <p>Take your 3 haircuts within 1 month of joining. Your renewal date should be the same as your start date.</p>
-      <p>If you delay, different policies apply.</p>
-      <p class="muted">Tick “Join membership” when you book online, or ask at the salon to join.</p>
-    </div>
-  </section>
-
   <section id="services">
     <h2>Services &amp; prices</h2>
     <p class="muted">All prices in CAD.</p>
@@ -122,8 +110,8 @@
           <label>Email <input type="email" id="emailInput" required autocomplete="email" placeholder="you@example.com"></label>
           <p class="email-typo hidden" id="emailTypoHint"></p>
           <p class="muted">Your confirmation email goes to this address.</p>
-          <label class="member-join" id="joinMembershipRow"><input type="checkbox" id="joinMembershipInput"> Join PXCUTZZ Membership — $110 for 3 haircuts</label>
-          <p class="muted small" id="joinMembershipNote">Members get a reminder email every 9 days to book their next haircut. Pay at the salon.</p>
+          <label class="member-join hidden" id="joinMembershipRow"><input type="checkbox" id="joinMembershipInput"></label>
+          <p class="muted small hidden" id="joinMembershipNote"></p>
           <div class="row">
             <button type="button" class="btn" id="backToTimeBtn">Back</button>
             <button type="submit" class="btn primary" id="submitBtn">Confirm booking</button>

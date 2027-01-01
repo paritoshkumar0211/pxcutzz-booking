@@ -2569,7 +2569,7 @@ app.get('/api/reminders/stats', requireReminder, async (req, res) => {
   }
   // Money exactly as dashboard Day/Month total: Till after 5% once,
   // Pending included, split parts, manual entries, edited adjustments.
-  const moneyByDate = {}; const pendingByDate = {}; let durationMinutes = 0;
+  const moneyByDate = {}; const pendingByDate = {}; const methodUnits = {}; let durationMinutes = 0; let tillGrossUnits = 0;
   const addMoney = (row) => {
     for (const prefix of ['payment', 'payment2']) {
       const cents = row[prefix + 'Cents'];
@@ -2578,6 +2578,9 @@ app.get('/api/reminders/stats', requireReminder, async (req, res) => {
       moneyByDate[row.date] = (moneyByDate[row.date] || 0) + cents * (isTill ? 95 : 100);
       if (row[prefix + 'Method'] === 'Pending')
         pendingByDate[row.date] = (pendingByDate[row.date] || 0) + cents * 100;
+      if (isTill) tillGrossUnits += cents * 100;
+      const method = isTill ? 'Till' : (row[prefix + 'Method'] || 'Blank');
+      methodUnits[method] = (methodUnits[method] || 0) + cents * (isTill ? 95 : 100);
     }
   };
   for (const b of bookings) if (String(b.date).startsWith(month) && !b.blocked && b.status !== 'cancelled') { addMoney(b); durationMinutes += Math.max(0, (b.endMinutes||0)-(b.startMinutes||0)); }
@@ -2588,7 +2591,7 @@ app.get('/api/reminders/stats', requireReminder, async (req, res) => {
   }
   res.json({ month, total: Object.values(byDate).reduce((a, b) => a + b, 0), manualCount, byDate,
     moneyUnits: Object.values(moneyByDate).reduce((a, b) => a + b, 0), moneyByDate,
-    pendingUnits: Object.values(pendingByDate).reduce((a, b) => a + b, 0), durationMinutes });
+    pendingUnits: Object.values(pendingByDate).reduce((a, b) => a + b, 0), durationMinutes, tillGrossUnits, methodUnits });
 });
 
 // Owner said "Set krdo" (2026-12-30): fix a known email-domain typo

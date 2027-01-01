@@ -31,7 +31,7 @@ function setStep(n) {
 // join the next membership.
 let memberCheckTimer = null;
 let lastCheckedPhone = '';
-async function updateJoinVisibility() {
+async function updateJoinVisibility() { return; // membership hidden 2027-01-01 owner request
   const row = $('joinMembershipRow');
   const note = $('joinMembershipNote');
   if (!row || !note) return;
